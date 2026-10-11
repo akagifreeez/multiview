@@ -1,10 +1,17 @@
 {
   "devDependencies": {
-    "electron": "^44.7.0"
+    "electron": "^44.7.0",
+    "electron-builder": "^26.15.3"
   },
   "name": "multiview",
   "type": "module",
   "scripts": {
-    "desktop": "electron electron/main.mjs"
-  }
+    "desktop": "electron electron/main.mjs",
+    "dist": "electron-builder --win",
+    "dist:portable": "electron-builder --win portable"
+  },
+  "main": "electron/main.mjs",
+  "version": "1.0.0",
+  "description": "YouTube/Twitch multi-window live viewer",
+  "author": "akagifreeez"
 }

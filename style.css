@@ -108,6 +108,33 @@ body {
 
 .btn-primary:hover { opacity: 0.88; }
 
+.btn-secondary {
+  background: var(--fill);
+  color: var(--label);
+}
+
+.btn-secondary:hover { background: color-mix(in srgb, var(--fill) 60%, var(--label) 8%); }
+
+.btn-danger {
+  background: transparent;
+  color: #e0443a;
+}
+
+.btn-danger:hover { background: var(--fill); }
+
+.btn-small { height: 24px; padding: 0 10px; font-size: 12px; }
+
+.profile-badge {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--label-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 2px;
+}
+
 .segmented {
   display: flex;
   padding: 2px;
@@ -185,6 +212,46 @@ body {
 .slot:hover .slot-controls,
 .slot:focus-within .slot-controls { opacity: 1; }
 
+/* ── 音量オーバーレイ(左上: 聞くボタン+スライダー)── */
+
+.slot-audio {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity var(--duration) var(--ease);
+}
+
+.slot:hover .slot-audio,
+.slot:focus-within .slot-audio,
+.slot.listening .slot-audio { opacity: 1; }
+
+.slot.listening .slot-listen {
+  background: var(--accent);
+  color: #fff;
+}
+
+.slot-vol {
+  display: none;
+  width: 92px;
+  height: 20px;
+  margin: 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: var(--shadow-overlay);
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.slot.listening .slot-vol { display: block; }
+
 .iconbtn {
   width: 28px;
   height: 28px;
@@ -259,4 +326,158 @@ body {
   margin: 0;
   font-size: 13px;
   color: var(--label-secondary);
+}
+
+/* ── 監視パネル(モーダル)──────────────────── */
+
+.panel-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 72px 16px 16px;
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.panel-backdrop[hidden] { display: none; }
+
+.panel {
+  width: 100%;
+  max-width: 520px;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-container);
+  box-shadow: var(--shadow-overlay);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.panel-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.panel .iconbtn {
+  background: var(--fill);
+  box-shadow: none;
+}
+
+.watch-form {
+  display: flex;
+  gap: 8px;
+}
+
+.watch-input {
+  flex: 1;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.watch-error {
+  margin: 0;
+  font-size: 12px;
+  color: #e0443a;
+}
+
+.watch-autoopen {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--label-secondary);
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.watch-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--separator);
+}
+
+.watch-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.watch-empty {
+  padding: 16px 2px;
+  font-size: 13px;
+  color: var(--label-secondary);
+}
+
+.watch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--label-tertiary);
+  flex-shrink: 0;
+}
+
+.watch-dot.live { background: #34c759; }
+
+.watch-name {
+  flex: 1;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--label-tertiary);
+}
+
+/* ── トースト ───────────────────────────────── */
+
+.toast-area {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.toast {
+  padding: 10px 16px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: var(--shadow-overlay);
+  color: var(--label);
+  font-size: 13px;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity var(--duration) var(--ease), transform var(--duration) var(--ease);
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
 }

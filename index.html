@@ -8,13 +8,15 @@
 </head>
 <body>
   <header class="toolbar">
-    <h1 class="toolbar-title">Multiview</h1>
+    <h1 class="toolbar-title">Multiview<span class="profile-badge" id="profile-badge" hidden></span></h1>
     <div class="toolbar-actions">
       <div class="segmented" id="cols-segmented" role="radiogroup" aria-label="列数">
         <button class="segmented-item" data-cols="1" role="radio" aria-checked="false">1</button>
         <button class="segmented-item" data-cols="2" role="radio" aria-checked="true">2</button>
         <button class="segmented-item" data-cols="3" role="radio" aria-checked="false">3</button>
       </div>
+      <button class="btn btn-secondary" id="open-watch">監視</button>
+      <button class="btn btn-secondary" id="new-window" title="別ウィンドウで新しいプロファイルを開く">+ ウィンドウ</button>
       <button class="btn btn-primary" id="add-slot">追加</button>
     </div>
   </header>
@@ -29,7 +31,16 @@
   <template id="slot-template">
     <section class="slot">
       <div class="slot-player" hidden>
-        <iframe class="slot-iframe" allow="fullscreen; autoplay; encrypted-media" allowfullscreen></iframe>
+        <iframe class="slot-iframe" loading="lazy" allow="fullscreen; autoplay; encrypted-media" allowfullscreen></iframe>
+        <div class="slot-audio">
+          <button class="iconbtn slot-listen" title="この窓の音を聞く(他はミュート)" aria-label="この窓の音を聞く">
+            <svg class="icon-speaker" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5z"/>
+              <path class="wave" d="M10.5 5.5a3.4 3.4 0 0 1 0 5"/>
+            </svg>
+          </button>
+          <input class="slot-vol" type="range" min="0" max="100" value="80" aria-label="音量">
+        </div>
         <div class="slot-controls">
           <button class="iconbtn slot-reload" title="再読み込み" aria-label="再読み込み">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
@@ -57,6 +68,35 @@
     </section>
   </template>
 
+  <!-- 監視パネル -->
+  <div class="panel-backdrop" id="watch-backdrop" hidden>
+    <div class="panel" role="dialog" aria-label="ライブ監視の設定">
+      <div class="panel-header">
+        <h2 class="panel-title">ライブ監視</h2>
+        <button class="iconbtn" id="watch-close" aria-label="閉じる">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+      <form class="watch-form" id="watch-form">
+        <input class="watch-input" id="watch-input" type="text" spellcheck="false"
+               placeholder="監視するチャンネル URL(@handle / /channel/… / twitch チャンネル)" aria-label="監視するチャンネル URL">
+        <button class="btn btn-primary" type="submit">追加</button>
+      </form>
+      <p class="watch-error" id="watch-error" hidden></p>
+      <label class="watch-autoopen">
+        <input type="checkbox" id="watch-autoopen" checked>
+        配信開始を検知したらこのウィンドウに自動で開く
+      </label>
+      <ul class="watch-list" id="watch-list"></ul>
+      <p class="watch-note" id="watch-note">監視はこのページを開いている間、60 秒間隔で確認されます。</p>
+    </div>
+  </div>
+
+  <div class="toast-area" id="toast-area"></div>
+
   <script src="app.js"></script>
+  <script src="watch.js"></script>
 </body>
 </html>

@@ -237,15 +237,13 @@ function setVoiceBoost(on) {
 }
 
 function setListen(targetSlot, on) {
-  for (const s of slots) {
-    if (!s.audio) continue;
-    s.audio.listen = (s === targetSlot) && on;
-    applyAudio(s);
-    const root = grid.querySelector(`.slot[data-id="${s.id}"]`);
-    if (root) root.classList.toggle("listening", s.audio.listen);
-    const volInput = root?.querySelector(".slot-vol");
-    if (volInput) volInput.value = String(s.audio.volume);
-  }
+  // 🔊はトグル: 押した窓を鳴らす/止める。複数窓を同時に鳴らせる
+  targetSlot.audio.listen = on;
+  applyAudio(targetSlot);
+  const root = grid.querySelector(`.slot[data-id="${targetSlot.id}"]`);
+  if (root) root.classList.toggle("listening", on);
+  const volInput = root?.querySelector(".slot-vol");
+  if (volInput) volInput.value = String(targetSlot.audio.volume);
   saveSlots();
   // 🔊を押した窓の再生を確実に開始させる(YouTube はビューがミュートだと
   // 再生を開始しないため、player.html 経由で kick を送る)。

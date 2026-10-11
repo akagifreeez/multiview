@@ -18,10 +18,13 @@ export function parseWatchTarget(text) {
   if (!s) return null;
   let m = s.match(/youtube\.com\/channel\/(UC[\w-]{22})/);
   if (m) return { kind: "youtube", channelId: m[1], label: m[1] };
-  m = s.match(/youtube\.com\/@([\w.\-]+)/);
-  if (m) return { kind: "youtube", handle: m[1], label: "@" + m[1] };
-  m = s.match(/^@([\w.\-]+)$/);
-  if (m) return { kind: "youtube", handle: m[1], label: "@" + m[1] };
+  // @handle は日本語などマルチバイト文字を含む(URL では percent エンコードされる)。
+  // [\w.\-] だと英数字限定になって日本語ハンドル(@可否モカ 等)が弾かれるため、
+  // URL として妥当な文字(RS 予約・区切り以外)を広く受け、ラベルは元の文字を使う
+  m = s.match(/youtube\.com\/@([^/?&#]+)/);
+  if (m) return { kind: "youtube", handle: decodeURIComponent(m[1]), label: "@" + decodeURIComponent(m[1]) };
+  m = s.match(/^@([^/?&#]+)$/);
+  if (m) return { kind: "youtube", handle: decodeURIComponent(m[1]), label: "@" + decodeURIComponent(m[1]) };
   m = s.match(/twitch\.tv\/([A-Za-z0-9_]{3,25})/);
   if (m) return { kind: "twitch", channel: m[1].toLowerCase(), label: m[1].toLowerCase() };
   if (/^[A-Za-z0-9_]{3,25}$/.test(s)) return { kind: "twitch", channel: s.toLowerCase(), label: s.toLowerCase() };
@@ -33,7 +36,8 @@ async function fetchWithTimeout(url, opts = {}, ms = 10000) {
 }
 
 async function resolveChannelId(item, onItemChanged) {
-  const res = await fetchWithTimeout(`https://www.youtube.com/@${item.handle}`, { headers: UA_HEADERS });
+  // handle はマルチバイト文字を含む可能性があるため URL エンコードして要求する
+  const res = await fetchWithTimeout(`https://www.youtube.com/@${encodeURIComponent(item.handle)}`, { headers: UA_HEADERS });
   const text = await res.text();
   const m = text.match(/<link rel="canonical" href="[^"]*\/channel\/(UC[\w-]{22})"/)
     ?? text.match(/"externalId":"(UC[\w-]{22})"/);

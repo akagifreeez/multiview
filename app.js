@@ -202,6 +202,8 @@ function eqChainFor(m) {
 }
 
 function syncOutputs() {
+  // 出力の前に AudioContext を起こす(起動直後やバックグラウンド復帰後の無音対策)
+  if (audioCtx?.state === "suspended") audioCtx.resume().catch(() => { });
   for (const s of slots) {
     if (!s.kind) continue;
     const m = tracker.meters.get(s.id);
@@ -277,6 +279,9 @@ async function ensureMeters() {
         audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: sourceId } },
       });
       audioCtx ??= new AudioContext();
+      // AudioContext はユーザー操作なしで作ると suspended のままになる(起動直後の
+      // 無音の原因)。resume を掛けてから使う
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => { });
       const src = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
@@ -363,6 +368,8 @@ function renderSlot(slot) {
   const iframe = root.querySelector(".slot-iframe");
   const volInput = root.querySelector(".slot-vol");
   const listenBtn = root.querySelector(".slot-listen");
+  const chatBtn = root.querySelector(".slot-chat");
+  if (desktop && slot.kind === "twitch") chatBtn.hidden = false;
 
   const showPlayer = () => {
     slot._edit = false;
@@ -403,6 +410,21 @@ function renderSlot(slot) {
     setListen(slot, !slot.audio.listen);
   });
 
+  // コメントパネル(Twitch のみ): 動画の右側 30% をコメント領域として空ける。
+  // パネルも WebContentsView で、動画ビューの幅を狭めて配置する
+  chatBtn?.addEventListener("click", async () => {
+    if (!desktop || slot.kind !== "twitch") return;
+    const on = !slot.chatOpen;
+    slot.chatOpen = on;
+    chatBtn.classList.toggle("chat-open", on);
+    if (on) {
+      await window.multiview.chatSubscribe(slot.id, slot.channel);
+    } else {
+      await window.multiview.chatUnsubscribe(slot.id);
+    }
+    pushLayout();
+  });
+
   volInput.addEventListener("input", () => {
     slot.audio.volume = Number(volInput.value);
     if (desktop) {
@@ -437,6 +459,7 @@ function renderSlot(slot) {
   });
 
   root.querySelector(".slot-close").addEventListener("click", () => {
+    if (desktop) window.multiview.chatRemoveSlot(slot.id); // コメントパネルも掃除
     slots = slots.filter(s => s.id !== slot.id);
     saveSlots();
     root.remove();
@@ -460,13 +483,16 @@ function pushLayoutData() {
       const stage = root?.querySelector(".slot-stage");
       const r = stage?.getBoundingClientRect();
       if (!stage || !r || r.width < 2) return null;
-      return {
-        id: s.id,
-        kind: s.kind,
-        videoId: s.videoId,
-        channel: s.channel,
-        rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
-      };
+      const rect = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      // コメントパネル(動画の右 30%)。開いている窓は動画幅を狭め、パネルを右に置く
+      if (s.chatOpen && desktop) {
+        const chatW = Math.min(280, Math.round(rect.width * 0.3));
+        rect.width -= chatW;
+        window.multiview.chatSetBounds(s.id, {
+          x: rect.x + rect.width, y: rect.y, width: chatW, height: rect.height,
+        });
+      }
+      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, rect };
     })
     .filter(Boolean);
 }

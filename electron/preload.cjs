@@ -20,6 +20,11 @@ contextBridge.exposeInMainWorld("multiview", {
   reloadSlot: (slotId) => ipcRenderer.invoke("mv:reload-slot", slotId),
   // ログイン窓(YouTube/Twitch にブラウザとしてログインし、Cookie をアプリに保存する)
   openLogin: (service) => ipcRenderer.invoke("mv:open-login", service),
+  // コメントパネル(Twitch 窓のみ・💬で開閉)
+  chatSubscribe: (slotId, channel) => ipcRenderer.invoke("mv:chat:subscribe", slotId, channel),
+  chatUnsubscribe: (slotId) => ipcRenderer.invoke("mv:chat:unsubscribe", slotId),
+  chatSetBounds: (slotId, rect) => ipcRenderer.invoke("mv:chat:set-bounds", slotId, rect),
+  chatRemoveSlot: (slotId) => ipcRenderer.invoke("mv:chat:remove-slot", slotId),
   // メインプロセスからの配信開始(通知クリック)を受け取る
   onOpenLive: (cb) => ipcRenderer.on("mv:open-live", (_e, detail) => cb(detail)),
 });

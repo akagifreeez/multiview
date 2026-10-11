@@ -23,6 +23,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { AdblockEngine } = require("../electron/adblock.cjs");
+const { TwitchChatHub } = require("../electron/irc.cjs");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WATCH_FILE = path.join(ROOT, "data", "watch.json");
@@ -440,11 +441,76 @@ ipcMain.handle("mv:player-command", (event, slotId, func, args) => {
   if (view) view.webContents.send("player-command", { mv: "player-command", func, args: args ?? [] });
   return true;
 });
+// ── コメントパネル(Twitch IRC → chat.html ビュー)──
+// Twitch の窓には「💬」でコメントパネル(WebContentsView)を重ねて表示できる。
+// YouTube は embed 内チャットを取得できないため対象外。
+
+const chatHub = new TwitchChatHub();
+
 // 自動音声切替用: 各ビューの音声を分析するための capture ID(要求元窓限定・10 秒有効)
 ipcMain.handle("mv:capture-ids", (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const m = managerFor(win);
   return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
+});
+
+ipcMain.handle("mv:chat:subscribe", (event, slotId, channel) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  let view = m.chatViews?.get(slotId);
+  if (!view) {
+    view = new WebContentsView({
+      webPreferences: {
+        contextIsolation: true, nodeIntegration: false, sandbox: true,
+        preload: path.join(ROOT, "electron", "chat-preload.cjs"),
+      },
+    });
+    view.setBackgroundColor("#1e1e20");
+    m.chatViews ??= new Map();
+    m.chatViews.set(slotId, view);
+    win.contentView.addChildView(view);
+    view.webContents.loadURL(`http://127.0.0.1:${APP_PORT}/chat.html`);
+    view.webContents.once("did-finish-load", () => {
+      view.webContents.send("chat:system", `${channel} のコメントを表示中`);
+    });
+    // IRC 購読(匿名・読み取り専用)。コメントはこのビューへ流す
+    chatHub.subscribe(channel, (c) => {
+      if (!view.webContents.isDestroyed()) view.webContents.send("chat:comment", c);
+    });
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("mv:chat:unsubscribe", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  const view = m.chatViews?.get(slotId);
+  if (view) {
+    win.contentView.removeChildView(view);
+    m.chatViews.delete(slotId);
+    view.webContents.close();
+  }
+  return { ok: true };
+});
+
+// チャットパネルの矩形(動画の右側 30%)を renderer から受け取って配置
+ipcMain.handle("mv:chat:set-bounds", (event, slotId, rect) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const view = managerFor(win).chatViews?.get(slotId);
+  if (view && rect?.width > 2) view.setBounds(rect);
+  return true;
+});
+
+ipcMain.handle("mv:chat:remove-slot", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  const view = m.chatViews?.get(slotId);
+  if (view) {
+    win.contentView.removeChildView(view);
+    m.chatViews.delete(slotId);
+    view.webContents.close();
+  }
+  return { ok: true };
 });
 
 // ログイン窓: YouTube/Twitch をブラウザとして開き、ログイン Cookie を

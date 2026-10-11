@@ -30,8 +30,9 @@ const MIME = {
 };
 
 // サーバ構築。デスクトップ版(Electron)からも使うため port=0(ランダム)を許す。
+// opts.status は /api/status に追加情報を返す関数(デスクトップ版が窓の状態を公開するのに使う)。
 // 戻り値: { server, port }
-export async function startServer(port = 8813) {
+export async function startServer(port = 8813, opts = {}) {
   const watch = new WatchManager(WATCH_FILE, crypto);
   await watch.load();
 
@@ -63,10 +64,13 @@ export async function startServer(port = 8813) {
       if (!list) return json(res, 404, { error: "not found" });
       return json(res, 200, { list });
     }
-    if (route === "/api/live-check" && req.method === "GET") {
-      return json(res, 200, await watch.check());
-    }
-    return json(res, 404, { error: "unknown api" });
+  if (route === "/api/live-check" && req.method === "GET") {
+    return json(res, 200, await watch.check());
+  }
+  if (route === "/api/status" && req.method === "GET") {
+    return json(res, 200, { desktop: typeof opts.status === "function" ? opts.status() : null });
+  }
+  return json(res, 404, { error: "unknown api" });
   }
 
   const server = http.createServer(async (req, res) => {

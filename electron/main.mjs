@@ -391,10 +391,25 @@ if (!gotLock) {
     }
   });
 
+// 内蔵サーバの /api/status で窓の状態を外部から確認できるようにする(デバッグ・遠隔確認用)
+function desktopStatus() {
+  return {
+    windows: [...viewManagers.entries()].map(([winId, m]) => ({
+      windowId: winId,
+      listen: m.listenId ? m.listenId.slice(0, 8) : null,
+      views: [...m.views].map(([id, view]) => ({
+        id: id.slice(0, 8),
+        source: view.mvKey ?? "?",
+        muted: view.webContents.isAudioMuted(),
+      })),
+    })),
+  };
+}
+
   app.whenReady().then(async () => {
     // 内蔵サーバ(静的配信 + 監視 API)。Web 版 serve.mjs と同じコードを使う
     try {
-      await startServer(APP_PORT);
+      await startServer(APP_PORT, { status: desktopStatus });
     } catch (e) {
       const msg = `ポート ${APP_PORT} が使用中のため起動できません(Web 版サーバを起動している場合は終了してください)。`;
       console.error(msg, e?.message ?? "");

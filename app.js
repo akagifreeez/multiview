@@ -245,8 +245,8 @@ function bandLevel(m) {
   return n ? 10 * Math.log10(sum / n) : -160;
 }
 
-const AUTO_THRESH = -65;   // 人声帯域の実効閾値(dB)。静かな配信では値を下げる
-const AUTO_GAP = 8;        // 1 位と 2 位の差(dB)が足りないと混同として扱う
+const AUTO_RANGE = 10;     // 最も静かな窓より10dB以上高い窓だけを候補にする(全員無音では動かさない)
+const AUTO_GAP = 3;        // 1位と2位の差が3dB未満なら混同として扱う
 const AUTO_HOLD = 2000;    // 候補の継続時間
 const AUTO_COOLDOWN = 1500;
 
@@ -255,9 +255,9 @@ function autoTick() {
   for (const [id, m] of tracker.meters) {
     const db = bandLevel(m);
     m.level = m.level === -160 ? db : m.level * 0.7 + db * 0.3;
-    // レベルゲージ(動いているかの見える化): -100dB→0%、0dB→100%
+    // レベルゲージ: -90dB→0%、-30dB→100%(実際の配信音の帯域に合わせた表示)
     const bar = grid.querySelector(`.slot[data-id="${id}"] .slot-meter > i`);
-    if (bar) bar.style.width = Math.max(0, Math.min(100, m.level + 100)) + "%";
+    if (bar) bar.style.width = Math.max(0, Math.min(100, (m.level + 90) / 60 * 100)) + "%";
   }
   if (!autoListen) return;
   const now = Date.now();
@@ -267,8 +267,11 @@ function autoTick() {
     .filter(s => s.kind && levelById.has(s.id))
     .map(s => ({ slot: s, level: levelById.get(s.id) }))
     .sort((a, b) => b.level - a.level);
+  if (arr.length < 2) return; // 1窓なら自動切替の対象外
+  // 相対判定: 窓間の差で「誰かが喋っている」を見る(固定閾値は配信の音量帯に依存するため使わない)
   const top = arr[0];
-  if (!top || top.level < AUTO_THRESH) return;
+  const worst = arr[arr.length - 1];
+  if (top.level - worst.level < AUTO_RANGE) return; // 全員ほぼ同じ=無音/話者がいない
   const second = arr[1]?.level ?? -160;
   if (top.level - second < AUTO_GAP) return;
   const current = slots.find(s => s.audio?.listen);
@@ -303,7 +306,7 @@ function setAutoListen(on) {
   }
 }
 
-// デバッグ用: コンソールから分析状態を確認する
+// デバッグ用: コンソール(__mvDebug())から各窓の分析レベル(dB)を確認する
 window.__mvDebug = () => ({
   autoListen,
   audioCtxState: audioCtx?.state ?? "none",

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Multiview</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="toolbar">
+    <h1 class="toolbar-title">Multiview</h1>
+    <div class="toolbar-actions">
+      <div class="segmented" id="cols-segmented" role="radiogroup" aria-label="列数">
+        <button class="segmented-item" data-cols="1" role="radio" aria-checked="false">1</button>
+        <button class="segmented-item" data-cols="2" role="radio" aria-checked="true">2</button>
+        <button class="segmented-item" data-cols="3" role="radio" aria-checked="false">3</button>
+      </div>
+      <button class="btn btn-primary" id="add-slot">追加</button>
+    </div>
+  </header>
+
+  <main class="grid" id="grid"></main>
+
+  <div class="empty-hint" id="empty-hint">
+    <p class="empty-hint-title">窓がありません</p>
+    <p class="empty-hint-body">「追加」で窓を増やし、YouTube の動画 URL か Twitch のチャンネル URL を貼り付けてください。</p>
+  </div>
+
+  <template id="slot-template">
+    <section class="slot">
+      <div class="slot-player" hidden>
+        <iframe class="slot-iframe" allow="fullscreen; autoplay; encrypted-media" allowfullscreen></iframe>
+        <div class="slot-controls">
+          <button class="iconbtn slot-reload" title="再読み込み" aria-label="再読み込み">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3"/>
+            </svg>
+          </button>
+          <button class="iconbtn slot-edit" title="URL を差し替え" aria-label="URL を差し替え">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11.3 2.2l2.5 2.5L6 12.5l-3.3.8.8-3.3 7.8-7.8z"/>
+            </svg>
+          </button>
+          <button class="iconbtn slot-close" title="この窓を削除" aria-label="この窓を削除">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <path d="M4 4l8 8M12 4l-8 8"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <form class="slot-form">
+        <input class="slot-input" type="text" spellcheck="false"
+               placeholder="YouTube の動画 URL または Twitch のチャンネル URL" aria-label="配信 URL">
+        <p class="slot-error" hidden>YouTube または Twitch の URL を入力してください。</p>
+        <button class="btn btn-primary slot-open" type="submit">開く</button>
+      </form>
+    </section>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>

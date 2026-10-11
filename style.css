@@ -1,0 +1,262 @@
+/* multiview — Apple HIG 準拠のトークンから構築 */
+
+:root {
+  --bg: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --label: rgba(0, 0, 0, 0.85);
+  --label-secondary: rgba(60, 60, 67, 0.60);
+  --label-tertiary: rgba(60, 60, 67, 0.30);
+  --separator: rgba(60, 60, 67, 0.18);
+  --fill: rgba(120, 120, 128, 0.12);
+  --accent: #0071e3;
+
+  --radius-control: 8px;
+  --radius-container: 12px;
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --duration: 200ms;
+
+  --toolbar-h: 52px;
+  --cols: 2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1e20;
+    --bg-elevated: #2a2a2d;
+    --label: rgba(255, 255, 255, 0.85);
+    --label-secondary: rgba(235, 235, 245, 0.60);
+    --label-tertiary: rgba(235, 235, 245, 0.30);
+    --separator: rgba(255, 255, 255, 0.12);
+    --fill: rgba(120, 120, 128, 0.24);
+    --accent: #0a84ff;
+    --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.50);
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--label);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* ── ツールバー ─────────────────────────────── */
+
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: var(--toolbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid var(--separator);
+}
+
+.toolbar-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* ── コントロール ───────────────────────────── */
+
+.btn {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-control);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--duration) var(--ease), opacity var(--duration) var(--ease);
+}
+
+.btn:focus-visible,
+.segmented-item:focus-visible,
+.iconbtn:focus-visible,
+.slot-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn-primary:hover { opacity: 0.88; }
+
+.segmented {
+  display: flex;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  background: var(--fill);
+}
+
+.segmented-item {
+  min-width: 28px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--duration) var(--ease), color var(--duration) var(--ease);
+}
+
+.segmented-item[aria-checked="true"] {
+  background: var(--bg-elevated);
+  color: var(--label);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+/* ── グリッド ───────────────────────────────── */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), 1fr);
+  gap: 12px;
+  padding: 16px;
+}
+
+.grid:empty { display: none; }
+
+/* ── スロット ───────────────────────────────── */
+
+.slot {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-container);
+  overflow: hidden;
+  background: var(--bg-elevated);
+  border: 1px solid var(--separator);
+}
+
+.slot-player { position: absolute; inset: 0; }
+
+/* display 指定のある要素は hidden 属性の UA 既定(display: none)より強くなるため明示する */
+.slot-player[hidden],
+.slot-form[hidden] { display: none; }
+
+.slot-iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* ホバーで浮かぶ操作オーバーレイ */
+.slot-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity var(--duration) var(--ease);
+}
+
+.slot:hover .slot-controls,
+.slot:focus-within .slot-controls { opacity: 1; }
+
+.iconbtn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  color: var(--label);
+  box-shadow: var(--shadow-overlay);
+  cursor: pointer;
+  transition: background var(--duration) var(--ease);
+}
+
+.iconbtn:hover { background: var(--bg-elevated); }
+.iconbtn svg { width: 14px; height: 14px; }
+
+/* ── 未設定状態の入力フォーム ───────────────── */
+
+.slot-form {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 24px;
+}
+
+.slot-input {
+  width: 100%;
+  max-width: 420px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--label);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.slot-input::placeholder { color: var(--label-tertiary); }
+
+.slot-error {
+  margin: 0;
+  font-size: 12px;
+  color: #e0443a;
+}
+
+/* ── 空のときの案内 ─────────────────────────── */
+
+.empty-hint {
+  padding: 48px 16px;
+  text-align: center;
+}
+
+.empty-hint[hidden] { display: none; }
+
+.empty-hint-title {
+  margin: 0 0 4px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.empty-hint-body {
+  margin: 0;
+  font-size: 13px;
+  color: var(--label-secondary);
+}

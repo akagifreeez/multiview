@@ -247,6 +247,19 @@ function setListen(targetSlot, on) {
     if (volInput) volInput.value = String(s.audio.volume);
   }
   saveSlots();
+  // 🔊を押した窓の再生を確実に開始させる(YouTube はビューがミュートだと
+  // 再生を開始しないため、player.html 経由で kick を送る)。
+  // その後 capture の再接続を行い、音が流れ始めた音を拾う
+  if (on && desktop) {
+    playerCommand(targetSlot, "unMute", []);
+    playerCommand(targetSlot, "playVideo", []);
+    for (const delay of [3000, 8000]) {
+      setTimeout(() => {
+        if (!targetSlot.audio?.listen) return;
+        ensureMeters().then(() => syncOutputs()).catch(() => { });
+      }, delay);
+    }
+  }
 }
 
 // ── 音声キャプチャ(デスクトップ版)──────────────

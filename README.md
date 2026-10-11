@@ -1,15 +1,29 @@
 # Multiview
 
-YouTube と Twitch の配信を複数窓で同時視聴するためのローカルツール。URL を貼って窓に並べるほか、チャンネルを事前登録しておくと配信開始を検知して自動で窓に開き、聞きたい窓をワンクリックで切り替える音量ミキサーを持つ。
+YouTube と Twitch の配信を複数窓で同時視聴するローカルツール。URL を貼って窓に並べるほか、チャンネルを事前登録しておくと配信開始を検知して自動で窓に開き、聞きたい窓をワンクリックで切り替える音量ミキサーを持つ。Web 版(ブラウザタブで動く軽量版)と Electron 版(広告ブロック・常駐監視付きデスクトップアプリ)がある。
 
 ## 起動
 
+**Web 版**(依存は node だけ):
+
 ```bash
 node scripts/serve.mjs          # 既定ポート 8813
-node scripts/serve.mjs 9000     # ポート指定
 ```
 
-`http://localhost:8813/` を開く。Twitch の埋め込みは `parent=ホスト名` 指定が必須のため、`index.html` を `file://` で直接開いても動かない — 必ずこのサーバ経由で開くこと。
+`http://localhost:8813/` を開く。Twitch の埋め込みは `parent=ホスト名` 指定が必須のため `file://` 直接オープンでは動かない。
+
+**Electron 版**(デスクトップアプリ):
+
+```bash
+npm install
+npm run desktop
+```
+
+内蔵サーバ(ポート 8813・ループバックのみ)を立てて読み込むため `file://` の制約がない。全ウィンドウを閉じてもトレイに常駐してライブ監視を続け、配信開始を OS 通知する。デバッグ用に `--shot=path.png`(最初の窓を撮影して終了)と `--probe`(IPC と adblock の動作確認を出力して終了)を付けられる。
+
+- Electron 版は 1 ウィンドウ = 1 プロファイル。「+ ウィンドウ」でメインプロセスが新しい BrowserWindow を作る
+- トレイの「終了」で完全に止まる
+- **ポート 8813 は Web 版と共用**。同時に両方は起動できない(Electron 版を優先して使う)
 
 ## 機能
 
@@ -46,16 +60,24 @@ node scripts/serve.mjs 9000     # ポート指定
 - **音声は exclusive listen 方式**。複数窓を同時に鳴らすことは postMessage API の範囲でも可能だが、既定の UI は 1 窓のみ
 - **埋め込みを許可していない YouTube チャンネルの配信は視聴できない**(真っ白になる)。正式な埋め込み手段では回避不可
 - **Twitch の窓ごとフルスクリーン・品質の手動変更はライブ配信中のみ有効**(オフライン チャンネルでは品質リスト自体が存在しない)
-- **広告は埋め込みプレイヤーの仕様に従う**。localhost の HTML からは他オリジンの通信を止められないため、広告ブロックはデスクトップアプリ化(Electron/Tauri の webRequest ブロック)が前提となる
+
+**Electron 版の広告ブロックの範囲**:
+
+- session.webRequest で生成広告・計測ドメイン(doubleclick、googlesyndication 等)を確実にブロックする
+- YouTube の広告セグメントは videoplayback リクエストから `ctier` パラメータを除去してスキップする(**ベストエフォート**。YouTube 側の仕様変更で効かなくなりうる)
+- Twitch の広告は SSAI(サーバー側広告挿入)で本体と同じ経路から配られるため、現状はブロック対象外
 
 ## 実装メモ
 
-- 依存ゼロ(node 標準モジュールのみの静的サーバ + vanilla HTML/CSS/JS)
-- `app.js` — スロット管理・音量ミキサー・品質連動。`watch.js` — 監視パネルとポーリング。`scripts/serve.mjs` — 静的配信 + 監視 API(ループバックのみ listen)
+- フロントエンドは Web/Electron 共通(index.html + app.js + watch.js)。デスクトップ固有の部分は `window.multiview`(preload が公開する IPC ブリッジ)の有無で分岐する
+- `scripts/watch-core.mjs` — ライブ判定のコア(Web 版サーバと Electron 版で共有)。`scripts/serve.mjs` — 静的配信 + 監視 API(直接実行時は CLI、Electron からは `startServer()` として利用)
+- `electron/main.mjs` — ウィンドウ管理・adblock(webRequest)・常駐監視・OS 通知・トレイ。`electron/preload.cjs` — contextBridge
 - iframe 内プレイヤーへの操作は `{"event":"command","func":…,"args":[…]}` 形式の postMessage。YouTube は iframe の src に `enablejsapi=1&origin=<親オリジン>` が必要
+- **Electron で `file://` で読むと YouTube embed がエラー 153 になる**ため、内蔵サーバ経由の `http://127.0.0.1:8813` で読む(ポート固定 = localStorage の origin が不変)
 - UI は Apple HIG 準拠のトークン(`style.css` の `:root`)から構築。light/dark 両対応(OS 設定に追従)
 
 ## 📜 更新ログ
 
 - 2026-10-11: 初版(単一 HTML で YouTube/Twitch を多窓表示)。
 - 2026-10-11: 第2版。音量ミキサー(postMessage 実走確認: 聞く窓 muted:false・他 muted:true)・ライブ監視と自動オープン(TBS NEWS DIG の実配信で検知→自動追加を確認)・プロファイルによる複数ウィンドウ(`?p=2` で独立動作を確認)・Twitch 窓サイズ連動品質・lazy 読み込み。
+- 2026-10-11: 第3版(デスクトップアプリ化)。Electron 版を追加: 内蔵サーバ(`file://` の YouTube エラー 153 を回避)・webRequest による広告ブロック(実ブロックを probe で確認)・トレイ常駐と OS 通知・通知クリックで窓を開いて自動再生・1 ウィンドウ=1 プロファイル。監視ロジックは watch-core.mjs に分離して Web/Electron 共通化。TBS NEWS DIG の実配信で「起動→検知→自動オープン→ライブ再生」まで確認。

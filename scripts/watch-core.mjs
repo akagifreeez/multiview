@@ -1,0 +1,174 @@
+// scripts/watch-core.mjs — ライブ監視のコアロジック(Web 版サーバと Electron 版で共有)
+// 2026-10-11 実データで検証済みの経路:
+//   YouTube: RSS 上位動画のページに itemprop="isLiveBroadcast" content="True" が出れば配信中
+//            (VOD ではこの meta が存在しない。シグナルは HTML の ~770KB 位置に出るため 900KB まで読む)
+//            channelId の解決は canonical リンク(HTML 中の "channelId" はサブチャンネルを指すことがある)
+//   Twitch:  公式 Web と同じ GQL API(公開 Client-Id)。user.stream が null でなければ配信中
+
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
+export const UA_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  "Accept-Language": "ja,en;q=0.8",
+};
+
+export function parseWatchTarget(text) {
+  const s = String(text ?? "").trim();
+  if (!s) return null;
+  let m = s.match(/youtube\.com\/channel\/(UC[\w-]{22})/);
+  if (m) return { kind: "youtube", channelId: m[1], label: m[1] };
+  m = s.match(/youtube\.com\/@([\w.\-]+)/);
+  if (m) return { kind: "youtube", handle: m[1], label: "@" + m[1] };
+  m = s.match(/^@([\w.\-]+)$/);
+  if (m) return { kind: "youtube", handle: m[1], label: "@" + m[1] };
+  m = s.match(/twitch\.tv\/([A-Za-z0-9_]{3,25})/);
+  if (m) return { kind: "twitch", channel: m[1].toLowerCase(), label: m[1].toLowerCase() };
+  if (/^[A-Za-z0-9_]{3,25}$/.test(s)) return { kind: "twitch", channel: s.toLowerCase(), label: s.toLowerCase() };
+  return null;
+}
+
+async function fetchWithTimeout(url, opts = {}, ms = 10000) {
+  return fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
+}
+
+async function resolveChannelId(item, onItemChanged) {
+  const res = await fetchWithTimeout(`https://www.youtube.com/@${item.handle}`, { headers: UA_HEADERS });
+  const text = await res.text();
+  const m = text.match(/<link rel="canonical" href="[^"]*\/channel\/(UC[\w-]{22})"/)
+    ?? text.match(/"externalId":"(UC[\w-]{22})"/);
+  if (!m) return false;
+  item.channelId = m[1];
+  await onItemChanged();
+  return true;
+}
+
+async function ytVideoIsLive(videoId) {
+  const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 15000);
+  if (!res.ok || !res.body) return false;
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  try {
+    while (buf.length < 900_000) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const m = buf.match(/itemprop="isLiveBroadcast"\s+content="([^"]+)"/);
+      if (m) return m[1].toLowerCase() === "true";
+    }
+  } finally {
+    try { await reader.cancel(); } catch { /* 既に閉じている */ }
+  }
+  return false;
+}
+
+async function checkYouTube(item, onItemChanged) {
+  if (!item.channelId) {
+    try {
+      if (!(await resolveChannelId(item, onItemChanged))) return { live: null };
+    } catch {
+      return { live: null };
+    }
+  }
+  try {
+    const res = await fetchWithTimeout(`https://www.youtube.com/feeds/videos.xml?channel_id=${item.channelId}`, { headers: UA_HEADERS });
+    if (!res.ok) return { live: null };
+    const xml = await res.text();
+    const ids = [...xml.matchAll(/<yt:videoId>([\w-]{11})<\/yt:videoId>/g)].map(m => m[1]).slice(0, 3);
+    for (const id of ids) {
+      if (await ytVideoIsLive(id)) return { live: true, videoId: id };
+    }
+    return { live: false };
+  } catch {
+    return { live: null };
+  }
+}
+
+async function checkTwitch(item) {
+  try {
+    // item.channel は parseWatchTarget で [a-z0-9_] に制限済みなのでクエリ埋め込みは安全
+    const res = await fetchWithTimeout("https://gql.twitch.tv/gql", {
+      method: "POST",
+      headers: { ...UA_HEADERS, "Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json" },
+      body: JSON.stringify({ query: `{ user(login: "${item.channel}") { login stream { id } } }` }),
+    }, 15000);
+    if (!res.ok) return { live: null };
+    const data = await res.json();
+    return { live: !!data?.data?.user?.stream };
+  } catch {
+    return { live: null };
+  }
+}
+
+// 監視マネージャ: リスト永続化 + 60 秒キャッシュ付きのライブチェック
+export class WatchManager {
+  constructor(watchFile, crypto) {
+    this.watchFile = watchFile;
+    this.crypto = crypto;
+    this.list = [];
+    this.cache = { items: null, checkedAt: 0 };
+    this.checking = null;
+  }
+
+  async load() {
+    try {
+      const raw = JSON.parse(await fs.readFile(this.watchFile, "utf8"));
+      this.list = Array.isArray(raw) ? raw : [];
+    } catch {
+      this.list = [];
+    }
+    return this.list;
+  }
+
+  save() {
+    return fs.mkdir(path.dirname(this.watchFile), { recursive: true })
+      .then(() => fs.writeFile(this.watchFile, JSON.stringify(this.list, null, 2), "utf8"));
+  }
+
+  async add(url) {
+    const target = parseWatchTarget(url);
+    if (!target) return { error: "対応していない URL です。YouTube のチャンネル URL(@handle または /channel/UC…)か Twitch のチャンネル URL を指定してください。" };
+    const dup = this.list.find(w =>
+      (target.kind === "youtube" && w.kind === "youtube" && (w.channelId && w.channelId === target.channelId || w.handle && w.handle === target.handle))
+      || (target.kind === "twitch" && w.kind === "twitch" && w.channel === target.channel));
+    if (dup) return { list: this.list, duplicate: dup.id };
+    const item = { id: this.crypto.randomUUID(), ...target };
+    this.list.push(item);
+    await this.save();
+    this.cache = { items: null, checkedAt: 0 };
+    return { list: this.list, added: item.id };
+  }
+
+  async remove(id) {
+    const before = this.list.length;
+    this.list = this.list.filter(w => w.id !== id);
+    if (this.list.length === before) return null;
+    await this.save();
+    this.cache = { items: null, checkedAt: 0 };
+    return this.list;
+  }
+
+  async check() {
+    if (this.cache.items && Date.now() - this.cache.checkedAt < 60_000) return this.cache;
+    if (!this.checking) {
+      this.checking = (async () => {
+        const items = [];
+        for (const item of this.list) {
+          const r = item.kind === "youtube" ? await checkYouTube(item, () => this.save()) : await checkTwitch(item);
+          items.push({
+            id: item.id,
+            kind: item.kind,
+            label: item.label,
+            channel: item.kind === "youtube" ? (item.handle ? "@" + item.handle : item.channelId) : item.channel,
+            ...r,
+          });
+        }
+        this.cache = { items, checkedAt: Date.now() };
+        this.checking = null;
+      })();
+    }
+    await this.checking;
+    return this.cache;
+  }
+}

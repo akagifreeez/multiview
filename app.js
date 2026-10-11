@@ -317,8 +317,13 @@ segmented.addEventListener("click", (e) => {
 
 document.getElementById("add-slot").addEventListener("click", addSlot);
 
-// 次の空きプロファイルを別ウィンドウで開く(ウィンドウごとに窓構成が独立する)
+// 次の空きプロファイルを別ウィンドウで開く(ウィンドウごとに窓構成が独立する)。
+// デスクトップ版はメインプロセスが新規 BrowserWindow を作る
 document.getElementById("new-window").addEventListener("click", () => {
+  if (typeof window.multiview !== "undefined") {
+    window.multiview.newWindow();
+    return;
+  }
   const used = new Set();
   for (let i = 0; i < localStorage.length; i++) {
     const m = localStorage.key(i)?.match(/^multiview\.([\w-]+)\.slots\.v2$/);

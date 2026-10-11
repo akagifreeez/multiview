@@ -1,7 +1,8 @@
 // watch.js — ライブ監視パネルと自動オープン
-// 監視リストはサーバ側(/api/watch、data/watch.json)に保存され、全ウィンドウで共有される。
-// このページが 5 秒間隔で /api/live-check を叩き、サーバ側キャッシュ(60 秒)が古いときだけ
-// 実際のチェックが走る。検知した配信は multiview:open-live イベントで app.js に渡す。
+// Web 版: 監視 API は /api/watch・/api/live-check(サーバ側 60 秒キャッシュ)。
+// デスクトップ版: 同じ役割を window.multiview の IPC(main プロセスの WatchManager)で行う。
+// このページが 5 秒間隔で状態を取りに行き、キャッシュが古いときだけ実際のチェックが走る。
+// 検知した配信は multiview:open-live イベントで app.js に渡す。
 
 "use strict";
 
@@ -9,6 +10,7 @@
   const PROFILE = (new URLSearchParams(location.search).get("p") ?? "default")
     .replace(/[^\w-]/g, "").slice(0, 20) || "default";
   const LS_AUTOOPEN = `multiview.${PROFILE}.autoOpen`;
+  const desktop = typeof window.multiview !== "undefined";
 
   const backdrop = document.getElementById("watch-backdrop");
   const listEl = document.getElementById("watch-list");
@@ -16,6 +18,7 @@
   const input = document.getElementById("watch-input");
   const errorEl = document.getElementById("watch-error");
   const autoOpenEl = document.getElementById("watch-autoopen");
+  const noteEl = document.getElementById("watch-note");
   const toastArea = document.getElementById("toast-area");
 
   // ライブ状態の前回値(id → live)。前回 false/null → 今 true になったら「開始」を検知
@@ -25,6 +28,17 @@
   autoOpenEl.addEventListener("change", () => {
     localStorage.setItem(LS_AUTOOPEN, autoOpenEl.checked ? "on" : "off");
   });
+
+  if (desktop) {
+    noteEl.textContent = "アプリが常駐して 60 秒間隔で監視します(全ウィンドウを閉じても通知を受け取れます)。";
+  }
+
+  // デスクトップ版: 通知クリックでメインプロセスから届く配信開始を既存ハンドラへ橋渡し
+  if (desktop) {
+    window.multiview.onOpenLive((detail) => {
+      window.dispatchEvent(new CustomEvent("multiview:open-live", { detail }));
+    });
+  }
 
   function toast(message) {
     const el = document.createElement("div");
@@ -92,7 +106,8 @@
       del.className = "btn btn-danger btn-small";
       del.textContent = "削除";
       del.addEventListener("click", async () => {
-        await fetch(`/api/watch?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        if (desktop) await window.multiview.watchRemove(item.id);
+        else await fetch(`/api/watch?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
         await refresh();
       });
 
@@ -107,8 +122,7 @@
 
   async function refresh() {
     try {
-      const res = await fetch("/api/watch");
-      const data = await res.json();
+      const data = desktop ? await window.multiview.watchList() : await (await fetch("/api/watch")).json();
       renderList(data.list ?? []);
     } catch {
       renderList([]);
@@ -118,14 +132,22 @@
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     errorEl.hidden = true;
-    const res = await fetch("/api/watch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: input.value }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      errorEl.textContent = data.error ?? "追加に失敗しました。";
+    let data;
+    try {
+      data = desktop
+        ? await window.multiview.watchAdd(input.value)
+        : await (await fetch("/api/watch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: input.value }),
+          })).json();
+    } catch {
+      errorEl.textContent = "追加に失敗しました。";
+      errorEl.hidden = false;
+      return;
+    }
+    if (data.error) {
+      errorEl.textContent = data.error;
       errorEl.hidden = false;
       return;
     }
@@ -147,8 +169,7 @@
   async function poll() {
     let cache;
     try {
-      const res = await fetch("/api/live-check");
-      cache = await res.json();
+      cache = desktop ? await window.multiview.liveCheck() : await (await fetch("/api/live-check")).json();
     } catch {
       return;
     }

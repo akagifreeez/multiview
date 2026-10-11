@@ -1,0 +1,10 @@
+{
+  "devDependencies": {
+    "electron": "^44.7.0"
+  },
+  "name": "multiview",
+  "type": "module",
+  "scripts": {
+    "desktop": "electron electron/main.mjs"
+  }
+}

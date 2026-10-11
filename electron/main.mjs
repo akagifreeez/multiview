@@ -19,6 +19,10 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { WatchManager } from "../scripts/watch-core.mjs";
 import { startServer } from "../scripts/serve.mjs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { AdblockEngine } = require("../electron/adblock.cjs");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WATCH_FILE = path.join(ROOT, "data", "watch.json");
@@ -48,9 +52,78 @@ const AD_URL_RE = new RegExp([
 
 let blockedCount = 0;
 
+// ── EasyList フィルタエンジン(本格 adblock)──
+// EasyList + ABPJF(日本語)をダウンロードしてパターンマッチでブロックする。
+// リストは data/filters/ にキャッシュし、24 時間ごとに更新する。
+// 失敗時は前回のキャッシュ(またはドメインブロックのみ)で続行する。
+
+const FILTER_SOURCES = [
+  "https://easylist.to/easylist/easylist.txt",
+  "https://raw.githubusercontent.com/k2jp/abp-japanese-filters/master/abpjf.txt",
+];
+const FILTERS_DIR = path.join(ROOT, "data", "filters");
+const FILTERS_MAX_AGE = 24 * 60 * 60 * 1000;
+const adblock = new AdblockEngine();
+let adblockReady = false;
+
+async function downloadFilters() {
+  await fs.mkdir(FILTERS_DIR, { recursive: true });
+  let combined = "";
+  for (const url of FILTER_SOURCES) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      combined += await res.text() + "\n";
+    } catch (e) {
+      console.error("multiview: filter download failed:", url.slice(0, 60), e.message);
+    }
+  }
+  if (!combined) throw new Error("no filter list downloaded");
+  await fs.writeFile(path.join(FILTERS_DIR, "combined.txt"), combined, "utf8");
+  await fs.writeFile(path.join(FILTERS_DIR, "updated-at"), String(Date.now()), "utf8");
+  return combined;
+}
+
+async function loadFilters(force = false) {
+  const stampFile = path.join(FILTERS_DIR, "updated-at");
+  const cacheFile = path.join(FILTERS_DIR, "combined.txt");
+  let text = null;
+  const cachedAt = Number(await fs.readFile(stampFile, "utf8").catch(() => 0));
+  const fresh = Date.now() - cachedAt < FILTERS_MAX_AGE;
+  if (!force && fresh) {
+    text = await fs.readFile(cacheFile, "utf8").catch(() => null);
+  }
+  if (!text) {
+    try {
+      text = await downloadFilters();
+    } catch {
+      text = await fs.readFile(cacheFile, "utf8").catch(() => null);
+      if (!text) {
+        console.error("multiview: adblock filters unavailable (domain block only)");
+        return false;
+      }
+    }
+  }
+  const n = adblock.loadFromText(text);
+  adblockReady = true;
+  console.log(`multiview: adblock filters loaded (${n} rules, version ${adblock.listVersion})`);
+  return true;
+}
+
 function installAdblock(ses) {
   ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
     const url = details.url;
+    // EasyList パターンマッチ(ロード済みなら常に評価)
+    if (adblockReady) {
+      const referrer = details.referrer ?? "";
+      const sourceDomain = referrer ? (referrer.match(/^https?:\/\/([^/?#]+)/i)?.[1] ?? null) : null;
+      if (adblock.shouldBlock(url, sourceDomain, details.resourceType)) {
+        blockedCount++;
+        callback({ cancel: true });
+        return;
+      }
+    }
+    // 従来のドメインブロック(EasyList が無い時間の保険)
     if (AD_URL_RE.test(url)) {
       blockedCount++;
       callback({ cancel: true });
@@ -426,6 +499,10 @@ function desktopStatus() {
     }
 
     await watch.load();
+    // EasyList のロードは背景で行う(初回は DL に数十秒かかるため、ブロックは後から効き始める)
+    loadFilters().catch(() => { });
+    // 24 時間ごとにフィルタを更新
+    setInterval(() => loadFilters(true).catch(() => { }), 24 * 60 * 60 * 1000);
     installAdblock(session.defaultSession);
     Menu.setApplicationMenu(null);
 

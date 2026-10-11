@@ -441,9 +441,10 @@ ipcMain.handle("mv:player-command", (event, slotId, func, args) => {
   if (view) view.webContents.send("player-command", { mv: "player-command", func, args: args ?? [] });
   return true;
 });
-// ── コメントパネル(Twitch IRC → chat.html ビュー)──
-// Twitch の窓には「💬」でコメントパネル(WebContentsView)を重ねて表示できる。
-// YouTube は embed 内チャットを取得できないため対象外。
+// ── コメントパネル ──
+// Twitch: IRC(匿名・読み取り専用)→ chat.html ビューへ流す。
+// YouTube: live_chat ポップアップページ(https://www.youtube.com/live_chat?v=…&is_popout=1)
+// をそのままビューで読む(ユーザー提供の URL 形式。本家チャットの見た目のまま出る)。
 
 const chatHub = new TwitchChatHub();
 
@@ -454,7 +455,7 @@ ipcMain.handle("mv:capture-ids", (event) => {
   return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
 });
 
-ipcMain.handle("mv:chat:subscribe", (event, slotId, channel) => {
+ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const m = managerFor(win);
   let view = m.chatViews?.get(slotId);
@@ -469,14 +470,21 @@ ipcMain.handle("mv:chat:subscribe", (event, slotId, channel) => {
     m.chatViews ??= new Map();
     m.chatViews.set(slotId, view);
     win.contentView.addChildView(view);
-    view.webContents.loadURL(`http://127.0.0.1:${APP_PORT}/chat.html`);
-    view.webContents.once("did-finish-load", () => {
-      view.webContents.send("chat:system", `${channel} のコメントを表示中`);
-    });
-    // IRC 購読(匿名・読み取り専用)。コメントはこのビューへ流す
-    chatHub.subscribe(channel, (c) => {
-      if (!view.webContents.isDestroyed()) view.webContents.send("chat:comment", c);
-    });
+
+    if (payload?.kind === "youtube") {
+      // YouTube: 本家の live_chat ポップアップをそのまま読む(ログイン Cookie も共有)
+      view.webContents.loadURL(`https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(payload.videoId)}`);
+    } else {
+      // Twitch: IRC → chat.html
+      const channel = payload?.channel;
+      view.webContents.loadURL(`http://127.0.0.1:${APP_PORT}/chat.html`);
+      view.webContents.once("did-finish-load", () => {
+        view.webContents.send("chat:system", `${channel} のコメントを表示中`);
+      });
+      chatHub.subscribe(channel, (c) => {
+        if (!view.webContents.isDestroyed()) view.webContents.send("chat:comment", c);
+      });
+    }
   }
   return { ok: true };
 });

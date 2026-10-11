@@ -369,7 +369,7 @@ function renderSlot(slot) {
   const volInput = root.querySelector(".slot-vol");
   const listenBtn = root.querySelector(".slot-listen");
   const chatBtn = root.querySelector(".slot-chat");
-  if (desktop && slot.kind === "twitch") chatBtn.hidden = false;
+  if (desktop && slot.kind) chatBtn.hidden = false; // Twitch/YouTube 両対応
 
   const showPlayer = () => {
     slot._edit = false;
@@ -410,15 +410,18 @@ function renderSlot(slot) {
     setListen(slot, !slot.audio.listen);
   });
 
-  // コメントパネル(Twitch のみ): 動画の右側 30% をコメント領域として空ける。
-  // パネルも WebContentsView で、動画ビューの幅を狭めて配置する
+  // コメントパネル: 動画の右側 30% をコメント領域として空ける。
+  // Twitch=IRC パネル、YouTube=本家 live_chat ポップアップをビューで読む
   chatBtn?.addEventListener("click", async () => {
-    if (!desktop || slot.kind !== "twitch") return;
+    if (!desktop || !slot.kind) return;
     const on = !slot.chatOpen;
     slot.chatOpen = on;
     chatBtn.classList.toggle("chat-open", on);
     if (on) {
-      await window.multiview.chatSubscribe(slot.id, slot.channel);
+      const payload = slot.kind === "youtube"
+        ? { kind: "youtube", videoId: slot.videoId }
+        : { kind: "twitch", channel: slot.channel };
+      await window.multiview.chatSubscribe(slot.id, payload);
     } else {
       await window.multiview.chatUnsubscribe(slot.id);
     }

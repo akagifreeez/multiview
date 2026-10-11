@@ -20,8 +20,8 @@ contextBridge.exposeInMainWorld("multiview", {
   reloadSlot: (slotId) => ipcRenderer.invoke("mv:reload-slot", slotId),
   // ログイン窓(YouTube/Twitch にブラウザとしてログインし、Cookie をアプリに保存する)
   openLogin: (service) => ipcRenderer.invoke("mv:open-login", service),
-  // コメントパネル(Twitch 窓のみ・💬で開閉)
-  chatSubscribe: (slotId, channel) => ipcRenderer.invoke("mv:chat:subscribe", slotId, channel),
+  // コメントパネル(💬で開閉・Twitch=IRC、YouTube=live_chat ポップアップ)
+  chatSubscribe: (slotId, payload) => ipcRenderer.invoke("mv:chat:subscribe", slotId, payload),
   chatUnsubscribe: (slotId) => ipcRenderer.invoke("mv:chat:unsubscribe", slotId),
   chatSetBounds: (slotId, rect) => ipcRenderer.invoke("mv:chat:set-bounds", slotId, rect),
   chatRemoveSlot: (slotId) => ipcRenderer.invoke("mv:chat:remove-slot", slotId),

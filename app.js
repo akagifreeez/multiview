@@ -199,20 +199,13 @@ function setListen(targetSlot, on) {
     if (volInput) volInput.value = String(s.audio.volume);
   }
   saveSlots();
-  // 手動切替の直後は自動切替に上書きされないように猶予を置く
-  if (desktop) tracker.cooldownUntil = Date.now() + 5000;
 }
 
-// ── 自動音声切替(デスクトップ版のみ)──────────────
-// 各ビューの音声をキャプチャで無音のまま常時分析し、人声帯域(200Hz-4kHz)の
-// エネルギーが最も高い窓へ exclusive listen を自動で移す。
-// 誤切替防止のハステリシス: 候補が 2 秒継続したら切替、切替後 1.5 秒は動かさない。
+// ── 音声キャプチャ(デスクトップ版)──────────────
+// 各ビューの音を受け取り、聞く窓だけスピーカーへ出す(syncOutputs)。
+// 自動切替機能は 2026-10-12 に削除(手動の 🔊 切替のみ)。
 
-const LS_AUTO = `multiview.${PROFILE}.autoListen`;
-const autoBtn = document.getElementById("auto-listen");
-
-let autoListen = false;
-const tracker = { meters: new Map(), timer: null, cooldownUntil: 0 };
+const tracker = { meters: new Map(), timer: null };
 let audioCtx = null;
 
 async function ensureMeters() {
@@ -229,11 +222,11 @@ async function ensureMeters() {
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.5;
-      src.connect(analyser); // destination には繋がない(スピーカーからは出ない)
+      src.connect(analyser); // destination には繋がない(出力は syncOutputs が行う)
       tracker.meters.set(id, {
         stream, src, analyser,
         buf: new Float32Array(analyser.frequencyBinCount),
-        level: -160, since: 0,
+        outputConnected: false, gain: null,
       });
     } catch (e) {
       console.error("multiview: meter capture failed:", e?.message ?? e);
@@ -249,89 +242,12 @@ async function ensureMeters() {
   }
 }
 
-function bandLevel(m) {
-  m.analyser.getFloatFrequencyData(m.buf);
-  const binHz = m.analyser.context.sampleRate / m.analyser.fftSize;
-  const lo = Math.max(1, Math.floor(200 / binHz));
-  const hi = Math.min(m.buf.length - 1, Math.ceil(4000 / binHz));
-  let sum = 0, n = 0;
-  for (let i = lo; i <= hi; i++) {
-    const v = m.buf[i];
-    if (v > -200) { sum += 10 ** (v / 10); n++; }
-  }
-  return n ? 10 * Math.log10(sum / n) : -160;
-}
-
-const AUTO_RANGE = 5;      // 最も静かな窓より5dB以上高い窓だけを候補にする(全員ほぼ同音量では動かさない)
-const AUTO_GAP = 3;        // 1位と2位の差が3dB未満なら混同として扱う
-const AUTO_HOLD = 1500;    // 候補の継続時間
-const AUTO_COOLDOWN = 1500;
-let lastLevelReport = 0;
-
-function autoTick() {
-  ensureMeters().catch(() => { });
-  for (const [id, m] of tracker.meters) {
-    const db = bandLevel(m);
-    m.level = m.level === -160 ? db : m.level * 0.7 + db * 0.3;
-    // レベルゲージ: -75dB→0%、-45dB→100%(実測した配信音の帯域に合わせた表示)
-    const bar = grid.querySelector(`.slot[data-id="${id}"] .slot-meter > i`);
-    if (bar) bar.style.width = Math.max(0, Math.min(100, (m.level + 75) / 30 * 100)) + "%";
-    const meterEl = grid.querySelector(`.slot[data-id="${id}"] .slot-meter`);
-    if (meterEl) meterEl.title = Math.round(m.level) + " dB"; // ホバーで数値を確認できる
-  }
-  // 分析レベルを main 側へ送る(/api/status で外部確認できるようになる)
-  if (desktop && Date.now() - lastLevelReport > 500) {
-    lastLevelReport = Date.now();
-    const levels = {};
-    for (const [id, m] of tracker.meters) levels[id] = Math.round(m.level * 10) / 10;
-    window.multiview.reportLevels(levels);
-  }
-  if (!autoListen) return;
-  const now = Date.now();
-  if (now < tracker.cooldownUntil) return;
-  const levelById = new Map([...tracker.meters].map(([id, m]) => [id, m.level]));
-  const arr = slots
-    .filter(s => s.kind && levelById.has(s.id))
-    .map(s => ({ slot: s, level: levelById.get(s.id) }))
-    .sort((a, b) => b.level - a.level);
-  if (arr.length < 2) return; // 1窓なら自動切替の対象外
-  // 相対判定: 窓間の差で「誰かが喋っている」を見る(固定閾値は配信の音量帯に依存するため使わない)
-  const top = arr[0];
-  const worst = arr[arr.length - 1];
-  if (top.level - worst.level < AUTO_RANGE) return; // 全員ほぼ同じ=無音/話者がいない
-  const second = arr[1]?.level ?? -160;
-  if (top.level - second < AUTO_GAP) return;
-  const current = slots.find(s => s.audio?.listen);
-  if (current?.id === top.slot.id) { top.since = 0; return; }
-  if (!top.since) top.since = now;
-  if (now - top.since >= AUTO_HOLD) {
-    top.since = 0;
-    tracker.cooldownUntil = now + AUTO_COOLDOWN;
-    setListen(top.slot, true);
-    toast(`${slotLabel(top.slot)} の音に切り替えました`);
-  }
-}
-
-function setAutoListen(on) {
-  autoListen = on;
-  localStorage.setItem(LS_AUTO, on ? "on" : "off");
-  autoBtn.setAttribute("aria-pressed", String(on));
-  grid.classList.toggle("auto", on);
-  if (on) {
-    ensureMeters().catch(() => { });
-    toast("自動音声: 音が出ている窓に自動で切り替えます");
-  } else {
-    for (const bar of grid.querySelectorAll(".slot-meter > i")) bar.style.width = "0%";
-  }
-}
-
-// デバッグ用: コンソール(__mvDebug())から各窓の分析レベル(dB)を確認する
+// デバッグ用: コンソール(__mvDebug())からキャプチャ状態を確認する
 window.__mvDebug = () => ({
-  autoListen,
   audioCtxState: audioCtx?.state ?? "none",
   meters: [...tracker.meters].map(([id, m]) => ({
     id: id.slice(0, 8),
-    level: Math.round(m.level * 10) / 10,
+    output: m.outputConnected,
   })),
 });
 
@@ -572,8 +488,6 @@ document.getElementById("new-window").addEventListener("click", () => {
   window.open(`${location.pathname}?p=${n}`, "_blank", "width=1280,height=800");
 });
 
-autoBtn.addEventListener("click", () => setAutoListen(!autoListen));
-
 if (PROFILE !== "default") {
   profileBadge.textContent = PROFILE;
   profileBadge.hidden = false;
@@ -586,9 +500,6 @@ setCols(savedCols === 1 || savedCols === 2 || savedCols === 3 ? savedCols : 2);
 renderAll();
 
 if (desktop) {
-  autoBtn.hidden = false;
-  if (localStorage.getItem(LS_AUTO) === "on") setAutoListen(true);
-  // 音声出力と分析のインフラ(ビューのキャプチャ)は常時回す。
-  // ビューは main 側で常に無音のため、聞く窓の音は capture 経由で鳴らす
-  tracker.timer ??= setInterval(autoTick, 300);
+  // ビューのキャプチャ(音声出力の経路)を確立する。聞く窓の音は capture 経由で鳴る
+  ensureMeters().catch(() => { });
 }

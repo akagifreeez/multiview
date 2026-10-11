@@ -337,8 +337,6 @@ function startTray() {
 
 // ── IPC(preload 経由で renderer の watch.js が使う)──
 
-const viewLevels = new Map(); // windowId → { slotId: 分析レベル(dB) }
-
 ipcMain.handle("mv:watch:list", () => ({ list: watch.list }));
 ipcMain.handle("mv:watch:add", (_e, url) => watch.add(url));
 ipcMain.handle("mv:watch:remove", (_e, id) => watch.remove(id).then(list => list ? { list } : { error: "not found" }));
@@ -375,12 +373,6 @@ ipcMain.handle("mv:capture-ids", (event) => {
   const m = managerFor(win);
   return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
 });
-// 各窓の分析レベルをメインページから受け取る(/api/status で公開)
-ipcMain.handle("mv:report-levels", (event, levels) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  viewLevels.set(win.id, levels ?? {});
-  return true;
-});
 ipcMain.handle("mv:reload-slot", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const view = managerFor(win).views.get(slotId);
@@ -413,7 +405,6 @@ function desktopStatus() {
     windows: [...viewManagers.entries()].map(([winId, m]) => ({
       windowId: winId,
       listen: m.listenId ? m.listenId.slice(0, 8) : null,
-      levels: viewLevels.get(winId) ?? {},
       views: [...m.views].map(([id, view]) => ({
         id: id.slice(0, 8),
         source: view.mvKey ?? "?",

@@ -143,14 +143,21 @@
     renderList(data.list ?? []);
   });
 
-  document.getElementById("open-watch").addEventListener("click", () => {
-    backdrop.hidden = false;
-    refresh();
-    input.focus();
-  });
-  document.getElementById("watch-close").addEventListener("click", () => { backdrop.hidden = true; });
-  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.hidden = true; });
-  window.addEventListener("keydown", (e) => { if (e.key === "Escape") backdrop.hidden = true; });
+  // パネルの開閉でビュー(プレイヤー)の表示を切り替える(app.js の setViewsHidden)。
+  // ビューは常に前面に重なるため、開いている間は隠さないとパネルが動画の下に潜る
+  const setPanel = (open) => {
+    backdrop.hidden = !open;
+    window.multiviewSetViews?.(open);
+    if (open) {
+      refresh();
+      input.focus();
+    }
+  };
+
+  document.getElementById("open-watch").addEventListener("click", () => setPanel(true));
+  document.getElementById("watch-close").addEventListener("click", () => setPanel(false));
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) setPanel(false); });
+  window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !backdrop.hidden) setPanel(false); });
 
   // ── ポーリング: ライブ開始の検知と自動オープン ──
 

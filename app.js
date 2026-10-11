@@ -449,6 +449,8 @@ function renderSlot(slot) {
 
 // ── ビュー配置(デスクトップ版)────────────────
 // スロットの視聴領域(.slot-stage)の矩形を main へ送り、WebContentsView を配置させる。
+// rect を 1 つも送らない(空配列)とビューが全て隠れる。監視パネルなど
+// モーダルを前面に出したいときは hideViews=true で呼ぶ。
 
 function pushLayoutData() {
   return slots
@@ -469,13 +471,26 @@ function pushLayoutData() {
     .filter(Boolean);
 }
 
+let viewsHidden = false;
+
 function pushLayout() {
   if (!desktop) return;
   // scroll/resize で連続発火するためスロットルする
   clearTimeout(pushLayout._t);
   pushLayout._t = setTimeout(() => {
-    window.multiview.setSlots(pushLayoutData()).catch(e => console.error("multiview: setSlots failed", e));
+    const items = viewsHidden ? [] : pushLayoutData();
+    window.multiview.setSlots(items).catch(e => console.error("multiview: setSlots failed", e));
   }, 100);
+}
+
+// モーダル(監視パネル)を出している間はビューを隠す。閉じたら戻す
+// (watch.js からは window.multiviewSetViews 経由で呼ばれる)
+window.multiviewSetViews = setViewsHidden;
+
+function setViewsHidden(hidden) {
+  if (viewsHidden === hidden) return;
+  viewsHidden = hidden;
+  pushLayout();
 }
 
 window.addEventListener("resize", () => pushLayout());

@@ -74,7 +74,7 @@ function normalizeSlot(s) {
     videoId: s.videoId,
     channel: s.channel,
     audio: {
-      volume: Number.isFinite(vol) ? Math.min(100, Math.max(0, Math.round(vol))) : 80,
+      volume: Number.isFinite(vol) ? Math.min(100, Math.max(0, Math.round(vol))) : 100,
       listen: s.audio?.listen === true,
     },
   };
@@ -245,9 +245,12 @@ const AUTO_COOLDOWN = 1500;
 
 function autoTick() {
   ensureMeters().catch(() => { });
-  for (const m of tracker.meters.values()) {
+  for (const [id, m] of tracker.meters) {
     const db = bandLevel(m);
     m.level = m.level === -160 ? db : m.level * 0.7 + db * 0.3;
+    // レベルゲージ(動いているかの見える化): -100dB→0%、0dB→100%
+    const bar = grid.querySelector(`.slot[data-id="${id}"] .slot-meter > i`);
+    if (bar) bar.style.width = Math.max(0, Math.min(100, m.level + 100)) + "%";
   }
   if (!autoListen) return;
   const now = Date.now();
@@ -276,9 +279,11 @@ function setAutoListen(on) {
   autoListen = on;
   localStorage.setItem(LS_AUTO, on ? "on" : "off");
   autoBtn.setAttribute("aria-pressed", String(on));
+  grid.classList.toggle("auto", on);
   if (on) {
     ensureMeters().catch(() => { });
     tracker.timer ??= setInterval(autoTick, 300);
+    toast("自動音声: 音が出ている窓に自動で切り替えます");
   } else {
     for (const [, m] of tracker.meters) {
       m.stream.getTracks().forEach(t => t.stop());
@@ -287,6 +292,7 @@ function setAutoListen(on) {
     tracker.meters.clear();
     clearInterval(tracker.timer);
     tracker.timer = null;
+    for (const bar of grid.querySelectorAll(".slot-meter > i")) bar.style.width = "0%";
   }
 }
 
@@ -507,6 +513,8 @@ function setCols(n) {
   for (const btn of segmented.querySelectorAll(".segmented-item")) {
     btn.setAttribute("aria-checked", String(Number(btn.dataset.cols) === n));
   }
+  // 列数が変わるとスロット矩形が動くため、ビューの再配置を必ず送る
+  pushLayout();
 }
 
 segmented.addEventListener("click", (e) => {

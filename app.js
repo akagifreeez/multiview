@@ -264,6 +264,7 @@ const AUTO_RANGE = 5;      // 最も静かな窓より5dB以上高い窓だけ�
 const AUTO_GAP = 3;        // 1位と2位の差が3dB未満なら混同として扱う
 const AUTO_HOLD = 1500;    // 候補の継続時間
 const AUTO_COOLDOWN = 1500;
+let lastLevelReport = 0;
 
 function autoTick() {
   ensureMeters().catch(() => { });
@@ -273,6 +274,15 @@ function autoTick() {
     // レベルゲージ: -75dB→0%、-45dB→100%(実測した配信音の帯域に合わせた表示)
     const bar = grid.querySelector(`.slot[data-id="${id}"] .slot-meter > i`);
     if (bar) bar.style.width = Math.max(0, Math.min(100, (m.level + 75) / 30 * 100)) + "%";
+    const meterEl = grid.querySelector(`.slot[data-id="${id}"] .slot-meter`);
+    if (meterEl) meterEl.title = Math.round(m.level) + " dB"; // ホバーで数値を確認できる
+  }
+  // 分析レベルを main 側へ送る(/api/status で外部確認できるようになる)
+  if (desktop && Date.now() - lastLevelReport > 500) {
+    lastLevelReport = Date.now();
+    const levels = {};
+    for (const [id, m] of tracker.meters) levels[id] = Math.round(m.level * 10) / 10;
+    window.multiview.reportLevels(levels);
   }
   if (!autoListen) return;
   const now = Date.now();

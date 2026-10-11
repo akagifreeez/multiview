@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("multiview", {
   // プレイヤー内コマンド(postMessage 中継。音量など)
   playerCommand: (slotId, func, args) => ipcRenderer.invoke("mv:player-command", slotId, func, args),
   captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
+  reportLevels: (levels) => ipcRenderer.invoke("mv:report-levels", levels),
   reloadSlot: (slotId) => ipcRenderer.invoke("mv:reload-slot", slotId),
   // メインプロセスからの配信開始(通知クリック)を受け取る
   onOpenLive: (cb) => ipcRenderer.on("mv:open-live", (_e, detail) => cb(detail)),

@@ -365,6 +365,12 @@ ipcMain.handle("mv:capture-ids", (event) => {
   const m = managerFor(win);
   return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
 });
+// 各窓の分析レベルをメインページから受け取る(/api/status で公開)
+ipcMain.handle("mv:report-levels", (event, levels) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  viewLevels.set(win.id, levels ?? {});
+  return true;
+});
 ipcMain.handle("mv:reload-slot", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const view = managerFor(win).views.get(slotId);
@@ -392,11 +398,14 @@ if (!gotLock) {
   });
 
 // 内蔵サーバの /api/status で窓の状態を外部から確認できるようにする(デバッグ・遠隔確認用)
+const viewLevels = new Map(); // windowId → { slotId: 分析レベル(dB) }
+
 function desktopStatus() {
   return {
     windows: [...viewManagers.entries()].map(([winId, m]) => ({
       windowId: winId,
       listen: m.listenId ? m.listenId.slice(0, 8) : null,
+      levels: viewLevels.get(winId) ?? {},
       views: [...m.views].map(([id, view]) => ({
         id: id.slice(0, 8),
         source: view.mvKey ?? "?",

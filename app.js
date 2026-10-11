@@ -141,7 +141,7 @@ function playerCommand(slot, func, args) {
   }
 }
 
-function applyAudio(slot) {
+function applyAudio(slot, attempt = 0) {
   if (!slot.kind || !slot.audio) return;
   if (desktop) {
     // 音声出力はビュー単位のミュート(main 側 setAudioMuted)で制御する。
@@ -159,9 +159,10 @@ function applyAudio(slot) {
       playerCommand(slot, "unmute", []);
     }
   }
-  // iframe 読込直後はコマンドが握り潰されるため、複数回再送する
-  for (const delay of [2000, 5000]) {
-    setTimeout(() => { if (slot.kind && slot.audio?.listen) applyAudio(slot); }, delay);
+  // iframe 読込直後はコマンドが握り潰されるため、最大 2 回だけ再送する。
+  // (attempt を引数で渡さないと再送が自分自身を再登録して指数的に増える)
+  if (attempt < 2) {
+    setTimeout(() => { if (slot.kind && slot.audio?.listen) applyAudio(slot, attempt + 1); }, attempt === 0 ? 2000 : 5000);
   }
 }
 
@@ -208,17 +209,18 @@ async function ensureMeters() {
       analyser.smoothingTimeConstant = 0.5;
       src.connect(analyser); // destination には繋がない(スピーカーからは出ない)
       tracker.meters.set(id, {
-        stream, analyser,
+        stream, src, analyser,
         buf: new Float32Array(analyser.frequencyBinCount),
         level: -160, since: 0,
       });
     } catch { /* キャプチャできないビューは分析対象外 */ }
   }
-  // 消えたビューのメーターを止める
+  // 消えたビューのメーターを止める(ノードも切り離して GC できるようにする)
   for (const [id, m] of [...tracker.meters]) {
     if (!idSet.has(id)) {
       tracker.meters.delete(id);
       m.stream.getTracks().forEach(t => t.stop());
+      m.src.disconnect();
     }
   }
 }
@@ -278,7 +280,10 @@ function setAutoListen(on) {
     ensureMeters().catch(() => { });
     tracker.timer ??= setInterval(autoTick, 300);
   } else {
-    for (const [, m] of tracker.meters) m.stream.getTracks().forEach(t => t.stop());
+    for (const [, m] of tracker.meters) {
+      m.stream.getTracks().forEach(t => t.stop());
+      m.src.disconnect();
+    }
     tracker.meters.clear();
     clearInterval(tracker.timer);
     tracker.timer = null;
@@ -456,7 +461,11 @@ function pushLayoutData() {
 
 function pushLayout() {
   if (!desktop) return;
-  window.multiview.setSlots(pushLayoutData()).catch(e => console.error("multiview: setSlots failed", e));
+  // scroll/resize で連続発火するためスロットルする
+  clearTimeout(pushLayout._t);
+  pushLayout._t = setTimeout(() => {
+    window.multiview.setSlots(pushLayoutData()).catch(e => console.error("multiview: setSlots failed", e));
+  }, 100);
 }
 
 window.addEventListener("resize", () => pushLayout());

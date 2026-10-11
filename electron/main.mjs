@@ -311,20 +311,14 @@ async function monitorOnce() {
 function startTray() {
   tray = new Tray(windowIcon());
   tray.setToolTip("Multiview — ライブ監視中");
+  // メニューは 1 回だけ作る(定期的な再生成はオブジェクトを溜める)。ブロック数は tooltip で更新
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Multiview を開く", click: () => createWindow("default") },
-    { label: `ブロックしたリクエスト: ${blockedCount}`, enabled: false, id: "blocked" },
     { type: "separator" },
     { label: "終了", click: () => { app.quit(); } },
   ]));
-  // ブロック数をたまに更新
   setInterval(() => {
-    tray?.setContextMenu(Menu.buildFromTemplate([
-      { label: "Multiview を開く", click: () => createWindow("default") },
-      { label: `ブロックしたリクエスト: ${blockedCount}`, enabled: false, id: "blocked" },
-      { type: "separator" },
-      { label: "終了", click: () => { app.quit(); } },
-    ]));
+    tray?.setToolTip(`Multiview — ライブ監視中 (ブロック済みリクエスト ${blockedCount})`);
   }, 30_000);
 }
 

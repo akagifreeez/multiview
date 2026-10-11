@@ -448,98 +448,62 @@ if (!gotLock) {
       });
     }
 
-    // デバッグ用: --probe-auto で WebContentsView 版の音声分析と自動切替を確認して終了
+    // デバッグ用: --probe-auto で音声経路(ビューミュート解除+プレイヤーAPI)を切り分けて終了
     if (argv.includes("--probe-auto")) {
       const win = [...wins.values()][0];
       win.webContents.once("did-finish-load", async () => {
         try {
           await new Promise(r => setTimeout(r, 1500));
-          // スロットを空にして自動切替 ON・監視の自動オープン OFF で再読み込み
           await win.webContents.executeJavaScript(
-            `localStorage.setItem("multiview.default.slots.v2", "[]"); localStorage.setItem("multiview.default.autoListen", "on"); localStorage.setItem("multiview.default.autoOpen", "off"); location.reload();`);
+            `localStorage.setItem("multiview.default.slots.v2", "[]"); localStorage.setItem("multiview.default.autoListen", "off"); localStorage.setItem("multiview.default.autoOpen", "off"); location.reload();`);
           await new Promise(r => setTimeout(r, 2500));
-          // 2 窓: lofi girl(長尺・音あり)+ twitch(オフライン無音)
           await win.webContents.executeJavaScript(`(() => {
-            const d = (src) => window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: src } }));
-            d({ kind: "youtube", videoId: "jfKfPfyJRdk" });
-            d({ kind: "twitch", channel: "twitch" });
+            window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: { kind: "youtube", videoId: "jNQXAC9IVRw" } } }));
           })()`);
-          // ビュー作成・キャプチャ確立・分析の安定を待つ
-          await new Promise(r => setTimeout(r, 12000));
-          const readState = `(() => {
-            const slots = JSON.parse(localStorage.getItem("multiview.default.slots.v2") ?? "[]");
-            const listen = slots.find(s => s.audio?.listen);
-            return { listen: listen ? (listen.videoId ?? listen.channel) : "(none)" };
-          })()`;
-          const s1 = await win.webContents.executeJavaScript(readState);
-          let lofiView = null;
-          const d1 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
-          const ids1 = await win.webContents.executeJavaScript(`(async () => JSON.stringify(await window.multiview.captureIds()))()`);
-          console.log(`probe-auto: 自動切替後 listen=${s1.listen} (期待: jfKfPfyJRdk)`);
-          console.log(`probe-auto debug: ${d1}`);
-          console.log(`probe-auto capture-ids: ${ids1}`);
+          await new Promise(r => setTimeout(r, 6000));
           const m = managerFor(win);
-          // 実験①: ビュー(player.html)内でオシレーターを鳴らし、「ビュー→キャプチャ」通路を実証する
-          for (const [id, view] of m.views) {
-            const url = await view.webContents.getURL();
-            if (url.includes("youtube")) {
-              await view.webContents.executeJavaScript(`(async () => {
-                window.__oc?.close();
-                window.__oc = new AudioContext();
-                const o = window.__oc.createOscillator();
-                o.frequency.value = 440;
-                const g = window.__oc.createGain();
-                g.gain.value = 0.2;
-                o.connect(g); g.connect(window.__oc.destination);
-                o.start();
-                return "osc-on";
-              })()`);
-              console.log(`probe-auto: osc started in view ${id.slice(0, 8)}`);
-              lofiView = view;
-              break;
-            }
-          }
-          await new Promise(r => setTimeout(r, 5000));
-          const d2 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
-          console.log(`probe-auto debug(ビューオシレーター中): ${d2}`);
-          // 実験②: lofi ビュー内から YouTube の再生状態を取得
-          if (lofiView) {
-            const ps = await lofiView.webContents.executeJavaScript(`(new Promise(resolve => {
-              const f = document.getElementById("p");
-              const h = e => {
-                try {
-                  const d = JSON.parse(e.data);
-                  if (d.event === "infoDelivery" && d.info && d.info.playerState !== undefined) {
-                    resolve({ playerState: d.info.playerState, currentTime: Math.round((d.info.currentTime ?? 0) * 10) / 10, muted: d.info.muted });
-                  }
-                } catch {}
-              };
-              window.addEventListener("message", h);
-              f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
-              setTimeout(() => resolve("timeout"), 2500);
-            }))`).catch(e => "exec-err:" + e.message);
-            console.log(`probe-auto: lofi player state=${JSON.stringify(ps)}`);
-          }
-          // オシレーター停止
-          for (const [, view] of m.views) {
-            view.webContents.executeJavaScript(`window.__oc?.close()`).catch(() => { });
-          }
-          // 手動で twitch(無音)窓へ切り替える
+          const view = [...m.views.values()][0];
+          if (!view) throw new Error("view not created");
+          console.log(`probe-auto: 1) view muted(before)=${view.webContents.isAudioMuted()}`);
+          // 🔊を押す(exclusive listenでビューのミュート解除が飛ぶ)
           await win.webContents.executeJavaScript(`(() => {
-            const slots = JSON.parse(localStorage.getItem("multiview.default.slots.v2") ?? "[]");
-            const twSlot = slots.find(s => s.channel === "twitch");
-            const root = [...document.querySelectorAll(".slot")].find(r => r.dataset.id === twSlot?.id);
-            root?.querySelector(".slot-listen")?.click();
+            [...document.querySelectorAll(".slot")][0].querySelector(".slot-listen").click();
           })()`);
-          // 手動猶予(5 秒)+ハステリシス(2 秒)をまたいで戻るか
-          await new Promise(r => setTimeout(r, 9000));
-          const s2 = await win.webContents.executeJavaScript(readState);
-          const d3 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
-          console.log(`probe-auto: 無音窓手動切替の 9 秒後 listen=${s2.listen} (期待: lofi に自動で戻る)`);
-          console.log(`probe-auto debug: ${d3}`);
-          const img = await win.webContents.capturePage();
-          await fs.writeFile("/tmp/mv-wcv.png", img.toPNG());
-          console.log("shot saved: /tmp/mv-wcv.png");
+          await new Promise(r => setTimeout(r, 800));
+          console.log(`probe-auto: 2) view muted(after listen)=${view.webContents.isAudioMuted()} (期待: false)`);
+          // player.html内から YouTube API への応答を確認(listening送信→getVolume/unMute/playVideo)
+          const ytState = await view.webContents.executeJavaScript(`(new Promise(resolve => {
+            const f = document.getElementById("p");
+            const events = [];
+            const h = e => {
+              try {
+                const d = JSON.parse(e.data);
+                if (d.event === "infoDelivery") events.push({ muted: d.info?.muted, volume: d.info?.volume, playerState: d.info?.playerState, t: Math.round((d.info?.currentTime ?? 0) * 10) / 10 });
+              } catch { }
+            };
+            window.addEventListener("message", h);
+            f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+            f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "getVolume", args: [] }), "*");
+            f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "unMute", args: [] }), "*");
+            f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "playVideo", args: [] }), "*");
+            setTimeout(() => resolve(events.length ? events.filter((v, i, a) => i === a.length - 1) : "no-response"), 3000);
+          }))`);
+          console.log(`probe-auto: 3) YouTube API応答=${JSON.stringify(ytState)}`);
+          await new Promise(r => setTimeout(r, 4000));
+          const ytState2 = await view.webContents.executeJavaScript(`(new Promise(resolve => {
+            const events = [];
+            const h = e => {
+              try {
+                const d = JSON.parse(e.data);
+                if (d.event === "infoDelivery" && d.info && (d.info.playerState !== undefined || d.info.currentTime !== undefined)) {
+                  events.push({ playerState: d.info.playerState, muted: d.info.muted, t: Math.round((d.info.currentTime ?? 0) * 10) / 10 });
+                }
+              } catch { }
+            };
+            window.addEventListener("message", h);
+            setTimeout(() => resolve(events.length ? events.filter((v, i, a) => i === a.length - 1) : "no-events"), 3000);
+          }))`);
+          console.log(`probe-auto: 4) 4秒後の再生状態=${JSON.stringify(ytState2)}`);
         } catch (e) {
           console.error("probe-auto error:", e.message);
         }

@@ -166,7 +166,41 @@ function applyAudio(slot, attempt = 0) {
   }
 }
 
-// 聞く窓の capture 音を GainNode 経由でスピーカーに接続/切断する
+// 聞く窓の capture 音を GainNode 経由でスピーカーに接続/切断する。
+// 「声強調」ON のときは src→EQ(hpf→peaking→低域カット)→gain の順に繋ぐ
+
+const LS_VOICE = `multiview.${PROFILE}.voiceBoost`;
+const voiceBtn = document.getElementById("voice-boost");
+let voiceBoost = localStorage.getItem(LS_VOICE) === "on";
+
+function eqChainFor(m) {
+  // 3段の EQ: 200Hz 以下をカット(ゲーム音のドンを落とす)→ 300Hz〜4kHz を
+  // 段階的に持ち上げ(声の芯)→ 8kHz 以上をカット(高域ノイズを落とす)
+  m.hpf ??= (() => {
+    const f = audioCtx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = 200;
+    f.Q.value = 0.7;
+    return f;
+  })();
+  m.presence ??= (() => {
+    const f = audioCtx.createBiquadFilter();
+    f.type = "peaking";
+    f.frequency.value = 2500;
+    f.Q.value = 0.9;
+    f.gain.value = 6;
+    return f;
+  })();
+  m.lpf ??= (() => {
+    const f = audioCtx.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.value = 8000;
+    f.Q.value = 0.7;
+    return f;
+  })();
+  return [m.hpf, m.presence, m.lpf];
+}
+
 function syncOutputs() {
   for (const s of slots) {
     if (!s.kind) continue;
@@ -176,7 +210,13 @@ function syncOutputs() {
     const should = !!s.audio?.listen;
     if (should && m.outputConnected !== true) {
       m.gain.gain.value = s.audio.volume / 100;
-      m.src.connect(m.gain);
+      m.src.disconnect();
+      if (voiceBoost) {
+        const [a, b, c] = eqChainFor(m);
+        m.src.connect(a); a.connect(b); b.connect(c); c.connect(m.gain);
+      } else {
+        m.src.connect(m.gain);
+      }
       m.gain.connect(audioCtx.destination);
       m.outputConnected = true;
     } else if (!should && m.outputConnected === true) {
@@ -186,6 +226,14 @@ function syncOutputs() {
       m.gain.gain.value = s.audio.volume / 100; // 音量スライダーを反映し続ける
     }
   }
+}
+
+// 声強調の ON/OFF。聞いている窓の出力を組み替えて即反映する
+function setVoiceBoost(on) {
+  voiceBoost = on;
+  localStorage.setItem(LS_VOICE, on ? "on" : "off");
+  voiceBtn.setAttribute("aria-pressed", String(on));
+  syncOutputs();
 }
 
 function setListen(targetSlot, on) {
@@ -488,6 +536,8 @@ document.getElementById("new-window").addEventListener("click", () => {
   window.open(`${location.pathname}?p=${n}`, "_blank", "width=1280,height=800");
 });
 
+voiceBtn.addEventListener("click", () => setVoiceBoost(!voiceBoost));
+
 if (PROFILE !== "default") {
   profileBadge.textContent = PROFILE;
   profileBadge.hidden = false;
@@ -502,4 +552,6 @@ renderAll();
 if (desktop) {
   // ビューのキャプチャ(音声出力の経路)を確立する。聞く窓の音は capture 経由で鳴る
   ensureMeters().catch(() => { });
+  voiceBtn.hidden = false;
+  voiceBtn.setAttribute("aria-pressed", String(voiceBoost));
 }

@@ -115,6 +115,11 @@ body {
 
 .btn-secondary:hover { background: color-mix(in srgb, var(--fill) 60%, var(--label) 8%); }
 
+#voice-boost[aria-pressed="true"] {
+  background: var(--accent);
+  color: #fff;
+}
+
 .btn-danger {
   background: transparent;
   color: #e0443a;

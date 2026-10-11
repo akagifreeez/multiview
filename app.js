@@ -24,6 +24,21 @@ const template = document.getElementById("slot-template");
 const emptyHint = document.getElementById("empty-hint");
 const profileBadge = document.getElementById("profile-badge");
 
+// トースト(共通)。watch.js からも使う
+function toast(message) {
+  const area = document.getElementById("toast-area");
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = message;
+  area.append(el);
+  setTimeout(() => el.classList.add("show"));
+  setTimeout(() => {
+    el.classList.remove("show");
+    setTimeout(() => el.remove(), 300);
+  }, 6000);
+}
+window.mvToast = toast;
+
 // ── 状態 ─────────────────────────────────────
 
 let slots = loadSlots();
@@ -117,6 +132,8 @@ function playerCommand(slot, func, args) {
 
 function applyAudio(slot, attempt = 0) {
   if (!slot.kind || !slot.audio) return;
+  // 音声の聞く/聞かないはプレイヤー側 mute(窓単位)で制御する。
+  // Electron のタブミュート(setAudioMuted)は窓ごとに分けられないため使えない
   if (slot.kind === "youtube") {
     playerCommand(slot, slot.audio.listen ? "unMute" : "mute", []);
     playerCommand(slot, "setVolume", [slot.audio.volume]);
@@ -139,62 +156,14 @@ function setListen(targetSlot, on) {
     if (!s.audio) continue;
     s.audio.listen = (s === targetSlot) && on;
     applyAudio(s);
-    const iframe = iframeOf(s.id);
     const root = grid.querySelector(`.slot[data-id="${s.id}"]`);
     if (root) root.classList.toggle("listening", s.audio.listen);
-    if (iframe) {
-      const volInput = root.querySelector(".slot-vol");
-      if (volInput) volInput.value = String(s.audio.volume);
-    }
+    const volInput = root?.querySelector(".slot-vol");
+    if (volInput) volInput.value = String(s.audio.volume);
   }
   saveSlots();
 }
 
-// ── Twitch 窓サイズ連動品質 ──────────────────
-// 窓が小さいほど低品質を指定してメモリと帯域を削る。YouTube は品質 API が廃止済みのため対象外。
-
-const TW_WIDTH_STEPS = [
-  [420, "360p"],
-  [680, "480p"],
-  [1120, "720p"],
-];
-
-function targetQuality(width) {
-  for (const [max, q] of TW_WIDTH_STEPS) {
-    if (width < max) return q;
-  }
-  return "auto";
-}
-
-function wireQualitySync(slot, root) {
-  if (slot.kind !== "twitch") return;
-  let last = null;
-  let timer = null;
-  const apply = () => {
-    timer = null;
-    const q = targetQuality(root.clientWidth);
-    if (q !== last) {
-      last = q;
-      playerCommand(slot, "setQuality", [q]);
-    }
-  };
-  new ResizeObserver(() => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(apply, 1500);
-  }).observe(root);
-  // 読み込み直後にも一度送る
-  setTimeout(apply, 3000);
-}
-
-// ── 描画 ─────────────────────────────────────
-
-function renderAll() {
-  grid.replaceChildren(...slots.map(renderSlot));
-  emptyHint.hidden = slots.length > 0;
-}
-
-// 1 スロット分の DOM を作る。全再描画すると動画が巻き戻るため、
-// 追加・変更時はこの関数の戻り値で該当要素だけ差し替える。
 function renderSlot(slot) {
   const root = template.content.firstElementChild.cloneNode(true);
   root.dataset.id = slot.id;

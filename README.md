@@ -81,3 +81,4 @@ npm run desktop
 - 2026-10-11: 初版(単一 HTML で YouTube/Twitch を多窓表示)。
 - 2026-10-11: 第2版。音量ミキサー(postMessage 実走確認: 聞く窓 muted:false・他 muted:true)・ライブ監視と自動オープン(TBS NEWS DIG の実配信で検知→自動追加を確認)・プロファイルによる複数ウィンドウ(`?p=2` で独立動作を確認)・Twitch 窓サイズ連動品質・lazy 読み込み。
 - 2026-10-11: 第3版(デスクトップアプリ化)。Electron 版を追加: 内蔵サーバ(`file://` の YouTube エラー 153 を回避)・webRequest による広告ブロック(実ブロックを probe で確認)・トレイ常駐と OS 通知・通知クリックで窓を開いて自動再生・1 ウィンドウ=1 プロファイル。監視ロジックは watch-core.mjs に分離して Web/Electron 共通化。TBS NEWS DIG の実配信で「起動→検知→自動オープン→ライブ再生」まで確認。
+- 2026-10-11: 自動音声切替(喋っている窓への自動切替)の実装実験。**現構成では実現不可と実走で判明し撤収**: Electron のタブ音声キャプチャは「ページ(タブ)全体の音」で、1 ページに複数 iframe を並べる現行構成では窓ごとの音を分離できない。窓単位の音声分析には各窓を独立 webContents(WebContentsView)にする構造変更が前提。実測: キャプチャ通路は健全(ページ内オシレーター -33dB が取れる)・プレイヤー側 mute は分析音まで止める(-160dB)・YouTube は音あり autoplay を自分で拒否する(playerState=-1、playVideo の明示送信が要る)。聞く窓の切替自体は既存の postMessage 方式(exclusive listen)で変わらず動く。

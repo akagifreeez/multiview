@@ -19,7 +19,7 @@
   const errorEl = document.getElementById("watch-error");
   const autoOpenEl = document.getElementById("watch-autoopen");
   const noteEl = document.getElementById("watch-note");
-  const toastArea = document.getElementById("toast-area");
+  const toast = (message) => window.mvToast?.(message);
 
   // ライブ状態の前回値(id → live)。前回 false/null → 今 true になったら「開始」を検知
   const lastLive = new Map();
@@ -38,18 +38,6 @@
     window.multiview.onOpenLive((detail) => {
       window.dispatchEvent(new CustomEvent("multiview:open-live", { detail }));
     });
-  }
-
-  function toast(message) {
-    const el = document.createElement("div");
-    el.className = "toast";
-    el.textContent = message;
-    toastArea.append(el);
-    setTimeout(() => el.classList.add("show"));
-    setTimeout(() => {
-      el.classList.remove("show");
-      setTimeout(() => el.remove(), 300);
-    }, 6000);
   }
 
   function sourceOf(item) {

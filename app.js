@@ -235,7 +235,9 @@ async function ensureMeters() {
         buf: new Float32Array(analyser.frequencyBinCount),
         level: -160, since: 0,
       });
-    } catch { /* キャプチャできないビューは分析対象外 */ }
+    } catch (e) {
+      console.error("multiview: meter capture failed:", e?.message ?? e);
+    }
   }
   // 消えたビューのメーターを止める(ノードも切り離して GC できるようにする)
   for (const [id, m] of [...tracker.meters]) {

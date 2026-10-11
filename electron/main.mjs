@@ -147,6 +147,14 @@ function createWindow(profile = "default") {
   });
   wins.set(profile, win);
 
+  // デバッグ: MULTIVIEW_LOG=1 で起動すると renderer のコンソールをこのプロセスに出す
+  if (process.env.MULTIVIEW_LOG === "1") {
+    win.webContents.on("console-message", (_e, _level, message, line, sourceId) => {
+      const file = String(sourceId).split(/[\\/]/).pop();
+      console.log(`[ui] ${String(message).slice(0, 220)} (${file}:${line})`);
+    });
+  }
+
   // ウィンドウ内からの window.open も同一プロファイルの新窓として扱う
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(`http://127.0.0.1:${APP_PORT}`) || url.startsWith("about:blank")) {
@@ -329,6 +337,8 @@ function startTray() {
 
 // ── IPC(preload 経由で renderer の watch.js が使う)──
 
+const viewLevels = new Map(); // windowId → { slotId: 分析レベル(dB) }
+
 ipcMain.handle("mv:watch:list", () => ({ list: watch.list }));
 ipcMain.handle("mv:watch:add", (_e, url) => watch.add(url));
 ipcMain.handle("mv:watch:remove", (_e, id) => watch.remove(id).then(list => list ? { list } : { error: "not found" }));
@@ -398,8 +408,6 @@ if (!gotLock) {
   });
 
 // 内蔵サーバの /api/status で窓の状態を外部から確認できるようにする(デバッグ・遠隔確認用)
-const viewLevels = new Map(); // windowId → { slotId: 分析レベル(dB) }
-
 function desktopStatus() {
   return {
     windows: [...viewManagers.entries()].map(([winId, m]) => ({

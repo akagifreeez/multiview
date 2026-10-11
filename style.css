@@ -239,7 +239,7 @@ body {
 
 .slot.listening .slot-vol { opacity: 1; }
 
-/* 音量レベルゲージ(自動音声 ON 中のみ表示) */
+/* 音量レベルゲージ(常時表示: ビューの音が届いているかの見える化) */
 .slot-meter {
   flex: none;
   width: 44px;
@@ -247,7 +247,7 @@ body {
   border-radius: 2px;
   background: var(--fill);
   overflow: hidden;
-  display: none;
+  display: block;
 }
 
 .slot-meter > i {
@@ -257,8 +257,6 @@ body {
   background: var(--accent);
   transition: width 200ms var(--ease);
 }
-
-.grid.auto .slot-meter { display: block; }
 
 .slot-stage {
   flex: 1;

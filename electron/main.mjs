@@ -463,62 +463,47 @@ function desktopStatus() {
       });
     }
 
-    // デバッグ用: --probe-auto で音声経路(ビューミュート解除+プレイヤーAPI)を切り分けて終了
+    // デバッグ用: --probe-auto で「ミュート窓の実流が分析に届くか」を2窓で実測して終了
     if (argv.includes("--probe-auto")) {
       const win = [...wins.values()][0];
       win.webContents.once("did-finish-load", async () => {
         try {
           await new Promise(r => setTimeout(r, 1500));
           await win.webContents.executeJavaScript(
-            `localStorage.setItem("multiview.default.slots.v2", "[]"); localStorage.setItem("multiview.default.autoListen", "off"); localStorage.setItem("multiview.default.autoOpen", "off"); location.reload();`);
+            `localStorage.setItem("multiview.default.slots.v2", "[]"); localStorage.setItem("multiview.default.autoListen", "on"); localStorage.setItem("multiview.default.autoOpen", "off"); location.reload();`);
           await new Promise(r => setTimeout(r, 2500));
+          // 2 窓とも zoo 動画(19 秒・音あり)
           await win.webContents.executeJavaScript(`(() => {
-            window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: { kind: "youtube", videoId: "jNQXAC9IVRw" } } }));
+            const d = (src) => window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: src } }));
+            d({ kind: "youtube", videoId: "jNQXAC9IVRw" });
+            d({ kind: "youtube", videoId: "jNQXAC9IVRw" });
           })()`);
-          await new Promise(r => setTimeout(r, 6000));
+          await new Promise(r => setTimeout(r, 4000));
           const m = managerFor(win);
-          const view = [...m.views.values()][0];
-          if (!view) throw new Error("view not created");
-          console.log(`probe-auto: 1) view muted(before)=${view.webContents.isAudioMuted()}`);
-          // 🔊を押す(exclusive listenでビューのミュート解除が飛ぶ)
+          const views = [...m.views.values()];
+          // 窓 A: exclusive listen でミュート解除(音が出る状態)
           await win.webContents.executeJavaScript(`(() => {
             [...document.querySelectorAll(".slot")][0].querySelector(".slot-listen").click();
           })()`);
-          await new Promise(r => setTimeout(r, 800));
-          console.log(`probe-auto: 2) view muted(after listen)=${view.webContents.isAudioMuted()} (期待: false)`);
-          // player.html内から YouTube API への応答を確認(listening送信→getVolume/unMute/playVideo)
-          const ytState = await view.webContents.executeJavaScript(`(new Promise(resolve => {
-            const f = document.getElementById("p");
-            const events = [];
-            const h = e => {
-              try {
-                const d = JSON.parse(e.data);
-                if (d.event === "infoDelivery") events.push({ muted: d.info?.muted, volume: d.info?.volume, playerState: d.info?.playerState, t: Math.round((d.info?.currentTime ?? 0) * 10) / 10 });
-              } catch { }
-            };
-            window.addEventListener("message", h);
-            f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
-            f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "getVolume", args: [] }), "*");
-            f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "unMute", args: [] }), "*");
-            f.contentWindow.postMessage(JSON.stringify({ event: "command", func: "playVideo", args: [] }), "*");
-            setTimeout(() => resolve(events.length ? events.filter((v, i, a) => i === a.length - 1) : "no-response"), 3000);
-          }))`);
-          console.log(`probe-auto: 3) YouTube API応答=${JSON.stringify(ytState)}`);
-          await new Promise(r => setTimeout(r, 4000));
-          const ytState2 = await view.webContents.executeJavaScript(`(new Promise(resolve => {
-            const events = [];
-            const h = e => {
-              try {
-                const d = JSON.parse(e.data);
-                if (d.event === "infoDelivery" && d.info && (d.info.playerState !== undefined || d.info.currentTime !== undefined)) {
-                  events.push({ playerState: d.info.playerState, muted: d.info.muted, t: Math.round((d.info.currentTime ?? 0) * 10) / 10 });
+          // 窓 B: ミュートのまま、動画をループ再生にして終わらないようにする
+          if (views[1]) {
+            await views[1].webContents.executeJavaScript(`(() => {
+              const f = document.getElementById("p");
+              f.src = "https://www.youtube-nocookie.com/embed/jNQXAC9IVRw?autoplay=1&loop=1&playlist=jNQXAC9IVRw&rel=0&enablejsapi=1&origin=" + location.origin;
+              const kick = () => {
+                f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+                for (const func of ["unMute", "playVideo"]) {
+                  f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
                 }
-              } catch { }
-            };
-            window.addEventListener("message", h);
-            setTimeout(() => resolve(events.length ? events.filter((v, i, a) => i === a.length - 1) : "no-events"), 3000);
-          }))`);
-          console.log(`probe-auto: 4) 4秒後の再生状態=${JSON.stringify(ytState2)}`);
+              };
+              f.addEventListener("load", () => { setTimeout(kick, 1500); setTimeout(kick, 4000); });
+            })()`);
+          }
+          // 再生開始と分析の安定を待つ
+          await new Promise(r => setTimeout(r, 12000));
+          const d1 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
+          console.log(`probe-auto: ミュート解除窓(A)+ミュート窓(B・ループ再生)の分析レベル: ${d1}`);
+          console.log(`probe-auto: 期待=両方のレベルが上がる(ミュート窓の実流も分析に届く)`);
         } catch (e) {
           console.error("probe-auto error:", e.message);
         }

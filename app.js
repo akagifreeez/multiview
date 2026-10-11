@@ -260,9 +260,9 @@ function bandLevel(m) {
   return n ? 10 * Math.log10(sum / n) : -160;
 }
 
-const AUTO_RANGE = 10;     // 最も静かな窓より10dB以上高い窓だけを候補にする(全員無音では動かさない)
+const AUTO_RANGE = 5;      // 最も静かな窓より5dB以上高い窓だけを候補にする(全員ほぼ同音量では動かさない)
 const AUTO_GAP = 3;        // 1位と2位の差が3dB未満なら混同として扱う
-const AUTO_HOLD = 2000;    // 候補の継続時間
+const AUTO_HOLD = 1500;    // 候補の継続時間
 const AUTO_COOLDOWN = 1500;
 
 function autoTick() {
@@ -270,9 +270,9 @@ function autoTick() {
   for (const [id, m] of tracker.meters) {
     const db = bandLevel(m);
     m.level = m.level === -160 ? db : m.level * 0.7 + db * 0.3;
-    // レベルゲージ: -90dB→0%、-30dB→100%(実際の配信音の帯域に合わせた表示)
+    // レベルゲージ: -75dB→0%、-45dB→100%(実測した配信音の帯域に合わせた表示)
     const bar = grid.querySelector(`.slot[data-id="${id}"] .slot-meter > i`);
-    if (bar) bar.style.width = Math.max(0, Math.min(100, (m.level + 90) / 60 * 100)) + "%";
+    if (bar) bar.style.width = Math.max(0, Math.min(100, (m.level + 75) / 30 * 100)) + "%";
   }
   if (!autoListen) return;
   const now = Date.now();

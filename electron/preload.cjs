@@ -10,6 +10,13 @@ contextBridge.exposeInMainWorld("multiview", {
   watchRemove: (id) => ipcRenderer.invoke("mv:watch:remove", id),
   liveCheck: () => ipcRenderer.invoke("mv:live-check"),
   newWindow: () => ipcRenderer.invoke("mv:new-window"),
+  // スロット矩形+ソースを送ってビュー(プレイヤー)を同期する
+  setSlots: (list) => ipcRenderer.invoke("mv:set-slots", list),
+  // exclusive listen(指定スロットだけ音を出す)
+  setListen: (slotId) => ipcRenderer.invoke("mv:set-listen", slotId),
+  setVolume: (slotId, vol) => ipcRenderer.invoke("mv:set-volume", slotId, vol),
+  captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
+  reloadSlot: (slotId) => ipcRenderer.invoke("mv:reload-slot", slotId),
   // メインプロセスからの配信開始(通知クリック)を受け取る
   onOpenLive: (cb) => ipcRenderer.on("mv:open-live", (_e, detail) => cb(detail)),
 });

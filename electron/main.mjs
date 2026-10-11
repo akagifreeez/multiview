@@ -11,7 +11,7 @@
 // 起動: npx electron electron/main.mjs
 // デバッグ: --shot=path.png を付けると最初の窓のスクリーンショットを保存して終了する
 
-import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, Notification } from "electron";
+import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, Notification, WebContentsView, webFrameMain } from "electron";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -177,6 +177,101 @@ function openLiveInWindow(win, source) {
   }
 }
 
+// ── WebContentsView(窓ごとのプレイヤー)──────
+// 窓単位の音声分析(自動音声切替)には各窓が独立した webContents である必要があるため、
+// プレイヤー部分を WebContentsView として親ウィンドウに重ねる。
+// メインページは UI のみを描画し、スロット矩形を IPC(mv:set-slots)で送って配置する。
+
+const viewManagers = new Map(); // windowId → manager
+
+function managerFor(win) {
+  let m = viewManagers.get(win.id);
+  if (!m) {
+    m = { win, views: new Map(), listenId: null, lastList: [] };
+    viewManagers.set(win.id, m);
+    win.on("closed", () => viewManagers.delete(win.id));
+  }
+  return m;
+}
+
+function playerUrlFor(item) {
+  const q = new URLSearchParams();
+  if (item.kind === "youtube") {
+    q.set("kind", "youtube");
+    q.set("v", item.videoId ?? "");
+  } else {
+    q.set("kind", "twitch");
+    q.set("ch", item.channel ?? "");
+  }
+  return `http://127.0.0.1:${APP_PORT}/player.html?${q}`;
+}
+
+function applyLayout(m) {
+  for (const item of m.lastList) {
+    const view = m.views.get(item.id);
+    if (view) view.setBounds(item.rect);
+  }
+}
+
+function syncViews(event, list) {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  m.lastList = Array.isArray(list) ? list : [];
+  const keep = new Set(m.lastList.map(item => item.id));
+  try {
+    for (const item of m.lastList) {
+      let view = m.views.get(item.id);
+      const sourceKey = item.kind === "youtube" ? `y:${item.videoId}` : `t:${item.channel}`;
+      if (!view) {
+        view = new WebContentsView({
+          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+        });
+      view.setBackgroundColor("#000000");
+      view.mvKey = sourceKey;
+      view.webContents.setAudioMuted(true); // 初期は無音(listen 指定で解除)
+      if (argv.includes("--probe-auto")) {
+        // デバッグ: フレームごとのロード状況(YouTube iframe が読めているか)
+        view.webContents.on("did-frame-finish-load", async (_e, isMainFrame, frameProcessId, frameRoutingId) => {
+          try {
+            const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+            console.log("multiview: frame loaded main=" + isMainFrame + " " + (frame?.url ?? "?").slice(0, 90));
+          } catch { }
+        });
+        view.webContents.on("did-fail-load", (_e, code, desc, url) => {
+          console.log("multiview: frame fail", code, desc, (url ?? "").slice(0, 90));
+        });
+      }
+      view.webContents.loadURL(playerUrlFor(item));
+        view.webContents.on("enter-html-full-screen", () => {
+          const [w, h] = win.getContentSize();
+          view.setBounds({ x: 0, y: 0, width: w, height: h });
+        });
+        view.webContents.on("leave-html-full-screen", () => applyLayout(m));
+        win.contentView.addChildView(view); // メインページ(UI)より前面に重なる
+        m.views.set(item.id, view);
+      } else if (view.mvKey !== sourceKey) {
+        // 差し替え: 同じスロットで別の配信になった場合はビューを付け替える
+        view.mvKey = sourceKey;
+        view.webContents.setAudioMuted(true);
+        view.webContents.loadURL(playerUrlFor(item));
+      }
+    }
+    for (const [id, view] of [...m.views]) {
+      if (!keep.has(id)) {
+        win.contentView.removeChildView(view);
+        m.views.delete(id);
+        view.webContents.close();
+        if (m.listenId === id) m.listenId = null;
+      }
+    }
+    applyLayout(m);
+    return true;
+  } catch (e) {
+    console.error("multiview: syncViews failed", e);
+    throw e;
+  }
+}
+
 // ── 常駐監視 + 通知 ──────────────────────────
 
 const lastLive = new Map(); // watch id -> boolean
@@ -243,6 +338,38 @@ ipcMain.handle("mv:new-window", () => {
   const prof = nextProfile();
   createWindow(prof);
   return { profile: prof };
+});
+
+// スロットの配置(メインページから送られる矩形+ソース)でビューを同期する
+ipcMain.handle("mv:set-slots", (event, list) => syncViews(event, list));
+// exclusive listen: 指定スロットだけスピーカー音を有効にする(他は全て無音)
+ipcMain.handle("mv:set-listen", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  m.listenId = slotId;
+  for (const [id, view] of m.views) {
+    view.webContents.setAudioMuted(id !== slotId);
+  }
+  return true;
+});
+// 音量(0-100)。ミュート状態と独立(解除時に反映される)
+ipcMain.handle("mv:set-volume", (event, slotId, vol) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const view = managerFor(win).views.get(slotId);
+  if (view) view.webContents.setVolume(Math.min(1, Math.max(0, (Number(vol) || 0) / 100)));
+  return true;
+});
+// 自動音声切替用: 各ビューの音声を分析するための capture ID(要求元窓限定・10 秒有効)
+ipcMain.handle("mv:capture-ids", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
+});
+ipcMain.handle("mv:reload-slot", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const view = managerFor(win).views.get(slotId);
+  if (view) view.webContents.reload();
+  return true;
 });
 
 // ── 起動 ─────────────────────────────────────
@@ -316,6 +443,105 @@ if (!gotLock) {
           console.log("probe:", probe.replace("blocked=?", `blocked=${blockedCount}`));
         } catch (e) {
           console.error("probe error:", e.message);
+        }
+        app.exit(0);
+      });
+    }
+
+    // デバッグ用: --probe-auto で WebContentsView 版の音声分析と自動切替を確認して終了
+    if (argv.includes("--probe-auto")) {
+      const win = [...wins.values()][0];
+      win.webContents.once("did-finish-load", async () => {
+        try {
+          await new Promise(r => setTimeout(r, 1500));
+          // スロットを空にして自動切替 ON・監視の自動オープン OFF で再読み込み
+          await win.webContents.executeJavaScript(
+            `localStorage.setItem("multiview.default.slots.v2", "[]"); localStorage.setItem("multiview.default.autoListen", "on"); localStorage.setItem("multiview.default.autoOpen", "off"); location.reload();`);
+          await new Promise(r => setTimeout(r, 2500));
+          // 2 窓: lofi girl(長尺・音あり)+ twitch(オフライン無音)
+          await win.webContents.executeJavaScript(`(() => {
+            const d = (src) => window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: src } }));
+            d({ kind: "youtube", videoId: "jfKfPfyJRdk" });
+            d({ kind: "twitch", channel: "twitch" });
+          })()`);
+          // ビュー作成・キャプチャ確立・分析の安定を待つ
+          await new Promise(r => setTimeout(r, 12000));
+          const readState = `(() => {
+            const slots = JSON.parse(localStorage.getItem("multiview.default.slots.v2") ?? "[]");
+            const listen = slots.find(s => s.audio?.listen);
+            return { listen: listen ? (listen.videoId ?? listen.channel) : "(none)" };
+          })()`;
+          const s1 = await win.webContents.executeJavaScript(readState);
+          let lofiView = null;
+          const d1 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
+          const ids1 = await win.webContents.executeJavaScript(`(async () => JSON.stringify(await window.multiview.captureIds()))()`);
+          console.log(`probe-auto: 自動切替後 listen=${s1.listen} (期待: jfKfPfyJRdk)`);
+          console.log(`probe-auto debug: ${d1}`);
+          console.log(`probe-auto capture-ids: ${ids1}`);
+          const m = managerFor(win);
+          // 実験①: ビュー(player.html)内でオシレーターを鳴らし、「ビュー→キャプチャ」通路を実証する
+          for (const [id, view] of m.views) {
+            const url = await view.webContents.getURL();
+            if (url.includes("youtube")) {
+              await view.webContents.executeJavaScript(`(async () => {
+                window.__oc?.close();
+                window.__oc = new AudioContext();
+                const o = window.__oc.createOscillator();
+                o.frequency.value = 440;
+                const g = window.__oc.createGain();
+                g.gain.value = 0.2;
+                o.connect(g); g.connect(window.__oc.destination);
+                o.start();
+                return "osc-on";
+              })()`);
+              console.log(`probe-auto: osc started in view ${id.slice(0, 8)}`);
+              lofiView = view;
+              break;
+            }
+          }
+          await new Promise(r => setTimeout(r, 5000));
+          const d2 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
+          console.log(`probe-auto debug(ビューオシレーター中): ${d2}`);
+          // 実験②: lofi ビュー内から YouTube の再生状態を取得
+          if (lofiView) {
+            const ps = await lofiView.webContents.executeJavaScript(`(new Promise(resolve => {
+              const f = document.getElementById("p");
+              const h = e => {
+                try {
+                  const d = JSON.parse(e.data);
+                  if (d.event === "infoDelivery" && d.info && d.info.playerState !== undefined) {
+                    resolve({ playerState: d.info.playerState, currentTime: Math.round((d.info.currentTime ?? 0) * 10) / 10, muted: d.info.muted });
+                  }
+                } catch {}
+              };
+              window.addEventListener("message", h);
+              f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+              setTimeout(() => resolve("timeout"), 2500);
+            }))`).catch(e => "exec-err:" + e.message);
+            console.log(`probe-auto: lofi player state=${JSON.stringify(ps)}`);
+          }
+          // オシレーター停止
+          for (const [, view] of m.views) {
+            view.webContents.executeJavaScript(`window.__oc?.close()`).catch(() => { });
+          }
+          // 手動で twitch(無音)窓へ切り替える
+          await win.webContents.executeJavaScript(`(() => {
+            const slots = JSON.parse(localStorage.getItem("multiview.default.slots.v2") ?? "[]");
+            const twSlot = slots.find(s => s.channel === "twitch");
+            const root = [...document.querySelectorAll(".slot")].find(r => r.dataset.id === twSlot?.id);
+            root?.querySelector(".slot-listen")?.click();
+          })()`);
+          // 手動猶予(5 秒)+ハステリシス(2 秒)をまたいで戻るか
+          await new Promise(r => setTimeout(r, 9000));
+          const s2 = await win.webContents.executeJavaScript(readState);
+          const d3 = await win.webContents.executeJavaScript(`JSON.stringify(window.__mvDebug?.() ?? null)`);
+          console.log(`probe-auto: 無音窓手動切替の 9 秒後 listen=${s2.listen} (期待: lofi に自動で戻る)`);
+          console.log(`probe-auto debug: ${d3}`);
+          const img = await win.webContents.capturePage();
+          await fs.writeFile("/tmp/mv-wcv.png", img.toPNG());
+          console.log("shot saved: /tmp/mv-wcv.png");
+        } catch (e) {
+          console.error("probe-auto error:", e.message);
         }
         app.exit(0);
       });

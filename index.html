@@ -15,6 +15,7 @@
         <button class="segmented-item" data-cols="2" role="radio" aria-checked="true">2</button>
         <button class="segmented-item" data-cols="3" role="radio" aria-checked="false">3</button>
       </div>
+      <button class="btn btn-secondary" id="auto-listen" aria-pressed="false" hidden title="喋っている窓の音に自動で切り替える">自動音声</button>
       <button class="btn btn-secondary" id="open-watch">監視</button>
       <button class="btn btn-secondary" id="new-window" title="別ウィンドウで新しいプロファイルを開く">+ ウィンドウ</button>
       <button class="btn btn-primary" id="add-slot">追加</button>
@@ -30,41 +31,42 @@
 
   <template id="slot-template">
     <section class="slot">
-      <div class="slot-player" hidden>
-        <iframe class="slot-iframe" loading="lazy" allow="fullscreen; autoplay; encrypted-media" allowfullscreen></iframe>
-        <div class="slot-audio">
-          <button class="iconbtn slot-listen" title="この窓の音を聞く(他はミュート)" aria-label="この窓の音を聞く">
-            <svg class="icon-speaker" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5z"/>
-              <path class="wave" d="M10.5 5.5a3.4 3.4 0 0 1 0 5"/>
-            </svg>
-          </button>
-          <input class="slot-vol" type="range" min="0" max="100" value="80" aria-label="音量">
-        </div>
-        <div class="slot-controls">
-          <button class="iconbtn slot-reload" title="再読み込み" aria-label="再読み込み">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3"/>
-            </svg>
-          </button>
-          <button class="iconbtn slot-edit" title="URL を差し替え" aria-label="URL を差し替え">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M11.3 2.2l2.5 2.5L6 12.5l-3.3.8.8-3.3 7.8-7.8z"/>
-            </svg>
-          </button>
-          <button class="iconbtn slot-close" title="この窓を削除" aria-label="この窓を削除">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-              <path d="M4 4l8 8M12 4l-8 8"/>
-            </svg>
-          </button>
-        </div>
+      <div class="slot-bar">
+        <span class="slot-label"></span>
+        <button class="iconbtn slot-listen" title="この窓の音を聞く(他はミュート)" aria-label="この窓の音を聞く">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5z"/>
+            <path class="wave" d="M10.5 5.5a3.4 3.4 0 0 1 0 5"/>
+          </svg>
+        </button>
+        <input class="slot-vol" type="range" min="0" max="100" value="80" aria-label="音量">
+        <button class="iconbtn slot-reload" title="再読み込み" aria-label="再読み込み">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3"/>
+          </svg>
+        </button>
+        <button class="iconbtn slot-edit" title="URL を差し替え" aria-label="URL を差し替え">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11.3 2.2l2.5 2.5L6 12.5l-3.3.8.8-3.3 7.8-7.8z"/>
+          </svg>
+        </button>
+        <button class="iconbtn slot-close" title="この窓を削除" aria-label="この窓を削除">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
       </div>
-      <form class="slot-form">
-        <input class="slot-input" type="text" spellcheck="false"
-               placeholder="YouTube の動画 URL または Twitch のチャンネル URL" aria-label="配信 URL">
-        <p class="slot-error" hidden>YouTube または Twitch の URL を入力してください。</p>
-        <button class="btn btn-primary slot-open" type="submit">開く</button>
-      </form>
+      <div class="slot-stage">
+        <div class="slot-player" hidden>
+          <iframe class="slot-iframe" loading="lazy" allow="fullscreen; autoplay; encrypted-media" allowfullscreen></iframe>
+        </div>
+        <form class="slot-form">
+          <input class="slot-input" type="text" spellcheck="false"
+                 placeholder="YouTube の動画 URL または Twitch のチャンネル URL" aria-label="配信 URL">
+          <p class="slot-error" hidden>YouTube または Twitch の URL を入力してください。</p>
+          <button class="btn btn-primary slot-open" type="submit">開く</button>
+        </form>
+      </div>
     </section>
   </template>
 

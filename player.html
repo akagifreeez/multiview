@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    iframe { border: 0; width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <iframe id="p" allow="fullscreen; autoplay; encrypted-media"></iframe>
+  <script>
+    // WebContentsView 用のプレイヤーページ。窓ごとに独立した webContents で読まれるため、
+    // 音声(キャプチャ分析・ミュート・音量)が窓単位で制御できる。
+    // コマンドはメインページ経由(main → webContents.send)で届き、iframe へ中継する。
+    "use strict";
+
+    const q = new URLSearchParams(location.search);
+    const f = document.getElementById("p");
+
+    if (q.get("kind") === "youtube") {
+      // mute=1 を付けない: 音声パイプラインを生かす(スピーカーはホスト側の
+      // setAudioMuted で制御する)。音あり autoplay は YouTube が自分で拒否するため
+      // 下の kick で unMute+playVideo を明示的に送る
+      f.src = `https://www.youtube-nocookie.com/embed/${q.get("v")}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
+    } else {
+      f.src = `https://player.twitch.tv/?channel=${encodeURIComponent(q.get("ch") ?? "")}&parent=${location.hostname}&autoplay=true`;
+    }
+
+    window.addEventListener("message", (e) => {
+      if (e.data && e.data.mv === "player-command") {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func: e.data.func, args: e.data.args ?? [] }), "*");
+      }
+    });
+
+    function kick() {
+      // listening(イベント購読)を先に送ってから再生開始とミュート解除。
+      // YouTube の API 初期化タイミングに左右されるため複数回送る
+      f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+      for (const func of ["unMute", "playVideo", "unmute", "play"]) {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+      }
+    }
+    f.addEventListener("load", () => {
+      for (const delay of [1500, 4000, 8000]) setTimeout(kick, delay);
+    });
+  </script>
+</body>
+</html>

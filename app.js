@@ -1,11 +1,10 @@
-// app.js — スロット管理・埋め込みURL組み立て・音量ミキサー・品質連動
+// app.js — スロット管理・音声ミキサー・自動音声切替
+// デスクトップ版: プレイヤーを WebContentsView(窓ごとの独立 webContents)として配置し、
+//   メインページは UI のみを描画する。音声の聞く/聞かないと音量は main 側で制御し、
+//   窓単位の音声分析(自動音声切替)が可能。
+// Web 版: 従来どおり iframe + postMessage(プレイヤー側 mute で exclusive listen)。
+//
 // 状態は localStorage(プロファイル別)に保存し、再読み込みで復元する。
-//
-// 音量制御は各プレイヤーの公式 postMessage API を使う(実走確認済み):
-//   YouTube: {"event":"command","func":"mute|unMute|setVolume","args":[…]}  音量 0-100
-//            iframe の src に enablejsapi=1&origin=<親オリジン> が必要
-//   Twitch:  同形式で setVolume(0-1) が有効。mute コマンドは音量 0 で代用する
-//
 // 監視(watch.js)からのライブ自動オープンは multiview:open-live イベントで受ける。
 
 "use strict";
@@ -18,6 +17,7 @@ const PROFILE = (new URLSearchParams(location.search).get("p") ?? "default")
 
 const LS_SLOTS = `multiview.${PROFILE}.slots.v2`;
 const LS_COLS = `multiview.${PROFILE}.cols.v2`;
+const desktop = typeof window.multiview !== "undefined";
 
 const grid = document.getElementById("grid");
 const template = document.getElementById("slot-template");
@@ -69,7 +69,10 @@ function isValidSlot(s) {
 function normalizeSlot(s) {
   const vol = s.audio?.volume;
   return {
-    ...s,
+    id: s.id,
+    kind: s.kind,
+    videoId: s.videoId,
+    channel: s.channel,
     audio: {
       volume: Number.isFinite(vol) ? Math.min(100, Math.max(0, Math.round(vol))) : 80,
       listen: s.audio?.listen === true,
@@ -78,11 +81,14 @@ function normalizeSlot(s) {
 }
 
 function saveSlots() {
-  localStorage.setItem(LS_SLOTS, JSON.stringify(slots));
+  // 一時フラグ(_edit 等)は保存しない
+  localStorage.setItem(LS_SLOTS, JSON.stringify(slots.map(normalizeSlot)));
 }
 
-function iframeOf(slotId) {
-  return grid.querySelector(`.slot[data-id="${slotId}"] iframe.slot-iframe`);
+function slotLabel(slot) {
+  return slot.kind === "youtube"
+    ? `YouTube · ${slot.videoId.slice(0, 8)}`
+    : `Twitch · ${slot.channel}`;
 }
 
 // ── URL パース ───────────────────────────────
@@ -119,22 +125,30 @@ function buildEmbedUrl(slot) {
   return `https://player.twitch.tv/?channel=${slot.channel}&parent=${location.hostname}&autoplay=true&muted=true`;
 }
 
-// ── 音量ミキサー ─────────────────────────────
+// ── 音声ミキサー ─────────────────────────────
 // exclusive listen: 「聞く」を押した窓だけ音を出し、他の窓は自動でミュートする。
 
 function playerCommand(slot, func, args) {
-  const iframe = iframeOf(slot.id);
-  if (!iframe?.contentWindow) return;
-  try {
-    iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*");
-  } catch { /* iframe 未読込 */ }
+  // Web 版: iframe 内プレイヤーへ postMessage。デスクトップ版は player.html が中継を受ける
+  if (desktop) {
+    window.multiview.playerCommand(slot.id, func, args);
+  } else {
+    const iframe = iframeOf(slot.id);
+    if (!iframe?.contentWindow) return;
+    try {
+      iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*");
+    } catch { /* iframe 未読込 */ }
+  }
 }
 
-function applyAudio(slot, attempt = 0) {
+function applyAudio(slot) {
   if (!slot.kind || !slot.audio) return;
-  // 音声の聞く/聞かないはプレイヤー側 mute(窓単位)で制御する。
-  // Electron のタブミュート(setAudioMuted)は窓ごとに分けられないため使えない
-  if (slot.kind === "youtube") {
+  if (desktop) {
+    // 音声出力はビュー単位のミュート(main 側 setAudioMuted)で制御する。
+    // ミュートは分析音に影響しないため、無音のまま自動切替の分析が回る
+    window.multiview.setListen(slot.audio.listen ? slot.id : null);
+    window.multiview.setVolume(slot.id, slot.audio.volume);
+  } else if (slot.kind === "youtube") {
     playerCommand(slot, slot.audio.listen ? "unMute" : "mute", []);
     playerCommand(slot, "setVolume", [slot.audio.volume]);
   } else {
@@ -146,8 +160,8 @@ function applyAudio(slot, attempt = 0) {
     }
   }
   // iframe 読込直後はコマンドが握り潰されるため、複数回再送する
-  if (attempt < 2) {
-    setTimeout(() => applyAudio(slot, attempt + 1), attempt === 0 ? 2000 : 5000);
+  for (const delay of [2000, 5000]) {
+    setTimeout(() => { if (slot.kind && slot.audio?.listen) applyAudio(slot); }, delay);
   }
 }
 
@@ -162,13 +176,171 @@ function setListen(targetSlot, on) {
     if (volInput) volInput.value = String(s.audio.volume);
   }
   saveSlots();
+  // 手動切替の直後は自動切替に上書きされないように猶予を置く
+  if (desktop) tracker.cooldownUntil = Date.now() + 5000;
 }
 
+// ── 自動音声切替(デスクトップ版のみ)──────────────
+// 各ビューの音声をキャプチャで無音のまま常時分析し、人声帯域(200Hz-4kHz)の
+// エネルギーが最も高い窓へ exclusive listen を自動で移す。
+// 誤切替防止のハステリシス: 候補が 2 秒継続したら切替、切替後 1.5 秒は動かさない。
+
+const LS_AUTO = `multiview.${PROFILE}.autoListen`;
+const autoBtn = document.getElementById("auto-listen");
+
+let autoListen = false;
+const tracker = { meters: new Map(), timer: null, cooldownUntil: 0 };
+let audioCtx = null;
+
+async function ensureMeters() {
+  const ids = await window.multiview.captureIds();
+  const idSet = new Set(ids.map(i => i.id));
+  for (const { id, sourceId } of ids) {
+    if (tracker.meters.has(id)) continue;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: sourceId } },
+      });
+      audioCtx ??= new AudioContext();
+      const src = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.5;
+      src.connect(analyser); // destination には繋がない(スピーカーからは出ない)
+      tracker.meters.set(id, {
+        stream, analyser,
+        buf: new Float32Array(analyser.frequencyBinCount),
+        level: -160, since: 0,
+      });
+    } catch { /* キャプチャできないビューは分析対象外 */ }
+  }
+  // 消えたビューのメーターを止める
+  for (const [id, m] of [...tracker.meters]) {
+    if (!idSet.has(id)) {
+      tracker.meters.delete(id);
+      m.stream.getTracks().forEach(t => t.stop());
+    }
+  }
+}
+
+function bandLevel(m) {
+  m.analyser.getFloatFrequencyData(m.buf);
+  const binHz = m.analyser.context.sampleRate / m.analyser.fftSize;
+  const lo = Math.max(1, Math.floor(200 / binHz));
+  const hi = Math.min(m.buf.length - 1, Math.ceil(4000 / binHz));
+  let sum = 0, n = 0;
+  for (let i = lo; i <= hi; i++) {
+    const v = m.buf[i];
+    if (v > -200) { sum += 10 ** (v / 10); n++; }
+  }
+  return n ? 10 * Math.log10(sum / n) : -160;
+}
+
+const AUTO_THRESH = -65;   // 人声帯域の実効閾値(dB)。静かな配信では値を下げる
+const AUTO_GAP = 8;        // 1 位と 2 位の差(dB)が足りないと混同として扱う
+const AUTO_HOLD = 2000;    // 候補の継続時間
+const AUTO_COOLDOWN = 1500;
+
+function autoTick() {
+  ensureMeters().catch(() => { });
+  for (const m of tracker.meters.values()) {
+    const db = bandLevel(m);
+    m.level = m.level === -160 ? db : m.level * 0.7 + db * 0.3;
+  }
+  if (!autoListen) return;
+  const now = Date.now();
+  if (now < tracker.cooldownUntil) return;
+  const levelById = new Map([...tracker.meters].map(([id, m]) => [id, m.level]));
+  const arr = slots
+    .filter(s => s.kind && levelById.has(s.id))
+    .map(s => ({ slot: s, level: levelById.get(s.id) }))
+    .sort((a, b) => b.level - a.level);
+  const top = arr[0];
+  if (!top || top.level < AUTO_THRESH) return;
+  const second = arr[1]?.level ?? -160;
+  if (top.level - second < AUTO_GAP) return;
+  const current = slots.find(s => s.audio?.listen);
+  if (current?.id === top.slot.id) { top.since = 0; return; }
+  if (!top.since) top.since = now;
+  if (now - top.since >= AUTO_HOLD) {
+    top.since = 0;
+    tracker.cooldownUntil = now + AUTO_COOLDOWN;
+    setListen(top.slot, true);
+    toast(`${slotLabel(top.slot)} の音に切り替えました`);
+  }
+}
+
+function setAutoListen(on) {
+  autoListen = on;
+  localStorage.setItem(LS_AUTO, on ? "on" : "off");
+  autoBtn.setAttribute("aria-pressed", String(on));
+  if (on) {
+    ensureMeters().catch(() => { });
+    tracker.timer ??= setInterval(autoTick, 300);
+  } else {
+    for (const [, m] of tracker.meters) m.stream.getTracks().forEach(t => t.stop());
+    tracker.meters.clear();
+    clearInterval(tracker.timer);
+    tracker.timer = null;
+  }
+}
+
+// デバッグ用: コンソールから分析状態を確認する
+window.__mvDebug = () => ({
+  autoListen,
+  audioCtxState: audioCtx?.state ?? "none",
+  meters: [...tracker.meters].map(([id, m]) => ({
+    id: id.slice(0, 8),
+    level: Math.round(m.level * 10) / 10,
+  })),
+});
+
+// ── Twitch 窓サイズ連動品質(Web 版のみ)────────
+// 窓が小さいほど低品質を指定してメモリと帯域を削る。YouTube は品質 API が廃止済みのため対象外。
+// デスクトップ版は player.html の iframe 幅が常時一定のため対象外(将来対応)。
+
+const TW_WIDTH_STEPS = [
+  [420, "360p"],
+  [680, "480p"],
+  [1120, "720p"],
+];
+
+function wireQualitySync(slot, root) {
+  if (desktop || slot.kind !== "twitch") return;
+  let last = null;
+  let timer = null;
+  const apply = () => {
+    timer = null;
+    const stage = root.querySelector(".slot-stage");
+    const q = TW_WIDTH_STEPS.find(([max]) => stage.clientWidth < max)?.[1] ?? "auto";
+    if (q !== last) {
+      last = q;
+      playerCommand(slot, "setQuality", [q]);
+    }
+  };
+  new ResizeObserver(() => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(apply, 1500);
+  }).observe(root);
+  setTimeout(apply, 3000);
+}
+
+// ── 描画 ─────────────────────────────────────
+
+function renderAll() {
+  grid.replaceChildren(...slots.map(renderSlot));
+  emptyHint.hidden = slots.length > 0;
+  pushLayout();
+}
+
+// 1 スロット分の DOM を作る。全再描画すると動画が巻き戻るため、
+// 追加・変更時はこの関数の戻り値で該当要素だけ差し替える。
 function renderSlot(slot) {
   const root = template.content.firstElementChild.cloneNode(true);
   root.dataset.id = slot.id;
   root.classList.toggle("listening", slot.audio?.listen === true);
 
+  const label = root.querySelector(".slot-label");
   const player = root.querySelector(".slot-player");
   const form = root.querySelector(".slot-form");
   const input = root.querySelector(".slot-input");
@@ -178,14 +350,23 @@ function renderSlot(slot) {
   const listenBtn = root.querySelector(".slot-listen");
 
   const showPlayer = () => {
-    iframe.src = buildEmbedUrl(slot);
+    slot._edit = false;
+    label.textContent = slotLabel(slot);
+    if (desktop) {
+      // プレイヤーは WebContentsView が担う(main へ矩形を送る)。iframe は使わない。
+      // ここではまだ DOM 未接続のことがあるため矩形送信(pushLayout)は呼び出し側で行う
+      iframe.remove();
+    } else {
+      iframe.src = buildEmbedUrl(slot);
+    }
     player.hidden = false;
     form.hidden = true;
+    volInput.value = String(slot.audio?.volume ?? 80);
     if (slot.audio?.listen) applyAudio(slot);
     wireQualitySync(slot, root);
   };
 
-  if (slot.kind) showPlayer();
+  if (slot.kind && !slot._edit) showPlayer();
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -198,6 +379,7 @@ function renderSlot(slot) {
     Object.assign(slot, parsed, { audio: normalizeSlot(slot).audio });
     saveSlots();
     showPlayer();
+    pushLayout();
   });
 
   input.addEventListener("input", () => { error.hidden = true; });
@@ -208,7 +390,9 @@ function renderSlot(slot) {
 
   volInput.addEventListener("input", () => {
     slot.audio.volume = Number(volInput.value);
-    if (slot.kind === "youtube") {
+    if (desktop) {
+      window.multiview.setVolume(slot.id, slot.audio.volume);
+    } else if (slot.kind === "youtube") {
       playerCommand(slot, "setVolume", [slot.audio.volume]);
     } else if (slot.audio.listen) {
       playerCommand(slot, "setVolume", [slot.audio.volume / 100]);
@@ -219,15 +403,22 @@ function renderSlot(slot) {
 
   root.querySelector(".slot-reload").addEventListener("click", () => {
     if (!slot.kind) return;
-    iframe.src = buildEmbedUrl(slot);
-    setTimeout(() => { if (slot.audio?.listen) applyAudio(slot); }, 3000);
+    if (desktop) {
+      window.multiview.reloadSlot(slot.id);
+    } else {
+      iframe.src = buildEmbedUrl(slot);
+      setTimeout(() => { if (slot.audio?.listen) applyAudio(slot); }, 3000);
+    }
   });
 
   root.querySelector(".slot-edit").addEventListener("click", () => {
+    slot._edit = true;
+    if (!desktop) iframe.src = "about:blank";
     player.hidden = true;
     form.hidden = false;
-    iframe.src = "about:blank";
+    input.value = "";
     input.focus();
+    pushLayout();
   });
 
   root.querySelector(".slot-close").addEventListener("click", () => {
@@ -235,10 +426,41 @@ function renderSlot(slot) {
     saveSlots();
     root.remove();
     emptyHint.hidden = slots.length > 0;
+    pushLayout();
   });
 
   return root;
 }
+
+// ── ビュー配置(デスクトップ版)────────────────
+// スロットの視聴領域(.slot-stage)の矩形を main へ送り、WebContentsView を配置させる。
+
+function pushLayoutData() {
+  return slots
+    .filter(s => s.kind && !s._edit)
+    .map(s => {
+      const root = grid.querySelector(`.slot[data-id="${s.id}"]`);
+      const stage = root?.querySelector(".slot-stage");
+      const r = stage?.getBoundingClientRect();
+      if (!stage || !r || r.width < 2) return null;
+      return {
+        id: s.id,
+        kind: s.kind,
+        videoId: s.videoId,
+        channel: s.channel,
+        rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+      };
+    })
+    .filter(Boolean);
+}
+
+function pushLayout() {
+  if (!desktop) return;
+  window.multiview.setSlots(pushLayoutData()).catch(e => console.error("multiview: setSlots failed", e));
+}
+
+window.addEventListener("resize", () => pushLayout());
+window.addEventListener("scroll", () => pushLayout(), { passive: true });
 
 function addSlot() {
   const slot = { id: crypto.randomUUID() };
@@ -263,6 +485,7 @@ window.addEventListener("multiview:open-live", (e) => {
   saveSlots();
   grid.append(renderSlot(slot));
   emptyHint.hidden = true;
+  pushLayout();
 });
 
 // ── 列数 ─────────────────────────────────────
@@ -303,6 +526,8 @@ document.getElementById("new-window").addEventListener("click", () => {
   window.open(`${location.pathname}?p=${n}`, "_blank", "width=1280,height=800");
 });
 
+autoBtn.addEventListener("click", () => setAutoListen(!autoListen));
+
 if (PROFILE !== "default") {
   profileBadge.textContent = PROFILE;
   profileBadge.hidden = false;
@@ -313,3 +538,8 @@ if (PROFILE !== "default") {
 const savedCols = Number(localStorage.getItem(LS_COLS));
 setCols(savedCols === 1 || savedCols === 2 || savedCols === 3 ? savedCols : 2);
 renderAll();
+
+if (desktop) {
+  autoBtn.hidden = false;
+  if (localStorage.getItem(LS_AUTO) === "on") setAutoListen(true);
+}

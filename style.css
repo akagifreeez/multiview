@@ -174,7 +174,7 @@ body {
 
 .grid:empty { display: none; }
 
-/* ── スロット ───────────────────────────────── */
+/* ── スロット(上端バー+視聴領域)──────────────── */
 
 .slot {
   position: relative;
@@ -183,6 +183,67 @@ body {
   overflow: hidden;
   background: var(--bg-elevated);
   border: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+}
+
+/* 操作バー: デスクトップ版ではビュー(プレイヤー)がこの下の矩形に重なる */
+.slot-bar {
+  flex: none;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--separator);
+}
+
+.slot-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slot-bar .iconbtn {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.slot-bar .iconbtn:hover { background: var(--fill); }
+
+.slot.listening .slot-listen {
+  background: var(--accent);
+  color: #fff;
+}
+
+.slot-vol {
+  flex: none;
+  width: 80px;
+  height: 20px;
+  margin: 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+  opacity: 0.35;
+  transition: opacity var(--duration) var(--ease);
+}
+
+.slot.listening .slot-vol { opacity: 1; }
+
+.slot-stage {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background: #000;
 }
 
 .slot-player { position: absolute; inset: 0; }
@@ -197,60 +258,6 @@ body {
   height: 100%;
   border: 0;
 }
-
-/* ホバーで浮かぶ操作オーバーレイ */
-.slot-controls {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: flex;
-  gap: 6px;
-  opacity: 0;
-  transition: opacity var(--duration) var(--ease);
-}
-
-.slot:hover .slot-controls,
-.slot:focus-within .slot-controls { opacity: 1; }
-
-/* ── 音量オーバーレイ(左上: 聞くボタン+スライダー)── */
-
-.slot-audio {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  opacity: 0;
-  transition: opacity var(--duration) var(--ease);
-}
-
-.slot:hover .slot-audio,
-.slot:focus-within .slot-audio,
-.slot.listening .slot-audio { opacity: 1; }
-
-.slot.listening .slot-listen {
-  background: var(--accent);
-  color: #fff;
-}
-
-.slot-vol {
-  display: none;
-  width: 92px;
-  height: 20px;
-  margin: 0;
-  padding: 0 8px;
-  border: none;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  backdrop-filter: saturate(180%) blur(20px);
-  box-shadow: var(--shadow-overlay);
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.slot.listening .slot-vol { display: block; }
 
 .iconbtn {
   width: 28px;
@@ -283,6 +290,7 @@ body {
   justify-content: center;
   gap: 10px;
   padding: 0 24px;
+  background: var(--bg-elevated);
 }
 
 .slot-input {

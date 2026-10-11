@@ -120,6 +120,21 @@ body {
   color: #fff;
 }
 
+/* ログインの 2 択メニュー */
+.login-menu {
+  position: absolute;
+  top: calc(var(--toolbar-h) - 4px);
+  right: 210px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-overlay);
+}
+
 .btn-danger {
   background: transparent;
   color: #e0443a;

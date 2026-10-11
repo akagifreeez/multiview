@@ -446,6 +446,34 @@ ipcMain.handle("mv:capture-ids", (event) => {
   const m = managerFor(win);
   return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
 });
+
+// ログイン窓: YouTube/Twitch をブラウザとして開き、ログイン Cookie を
+// session.defaultSession(ビューと共有)に保存する。embed からのログイン導線は
+// 存在しないため、この窓で一度ログインしてもらう
+const LOGIN_SITES = {
+  youtube: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com%2F",
+  twitch: "https://www.twitch.tv/login",
+};
+const loginWins = new Set();
+
+ipcMain.handle("mv:open-login", (_e, service) => {
+  const url = LOGIN_SITES[service];
+  if (!url) return { error: "unknown service" };
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 820,
+    title: service === "youtube" ? "Multiview — YouTube ログイン" : "Multiview — Twitch ログイン",
+    autoHideMenuBar: true,
+    backgroundColor: "#1e1e20",
+    icon: windowIcon(),
+    // session.defaultSession(ビューと共有)を使うため webPreferences は既定のまま
+  });
+  loginWins.add(win);
+  win.on("closed", () => loginWins.delete(win));
+  // ログインが済んだ(トップページに戻った)らユーザーが閉じる。案内を出して待つ
+  win.loadURL(url);
+  return { ok: true };
+});
 ipcMain.handle("mv:reload-slot", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const view = managerFor(win).views.get(slotId);

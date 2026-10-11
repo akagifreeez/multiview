@@ -549,6 +549,28 @@ document.getElementById("new-window").addEventListener("click", () => {
 
 voiceBtn.addEventListener("click", () => setVoiceBoost(!voiceBoost));
 
+// ログイン窓(デスクトップ版のみ): YouTube/Twitch をブラウザ窓で開いてログインしてもらう。
+// Cookie はアプリの session に保存され、ビュー(プレイヤー)に引き継がれる
+const loginBtn = document.getElementById("login-btn");
+loginBtn.addEventListener("click", async () => {
+  // 2 択の簡易メニュー(ボタンを 2 秒だけ表示する方式)
+  const existing = document.getElementById("login-menu");
+  if (existing) { existing.remove(); return; }
+  const menu = document.createElement("div");
+  menu.id = "login-menu";
+  menu.className = "login-menu";
+  menu.innerHTML = `
+    <button class="btn btn-secondary" data-svc="youtube">YouTube</button>
+    <button class="btn btn-secondary" data-svc="twitch">Twitch</button>`;
+  loginBtn.after(menu);
+  menu.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-svc]");
+    if (btn) window.multiview.openLogin(btn.dataset.svc);
+    menu.remove();
+  });
+  setTimeout(() => menu.remove(), 6000);
+});
+
 if (PROFILE !== "default") {
   profileBadge.textContent = PROFILE;
   profileBadge.hidden = false;
@@ -565,4 +587,5 @@ if (desktop) {
   ensureMeters().catch(() => { });
   voiceBtn.hidden = false;
   voiceBtn.setAttribute("aria-pressed", String(voiceBoost));
+  loginBtn.hidden = false;
 }

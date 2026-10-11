@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld("multiview", {
   playerCommand: (slotId, func, args) => ipcRenderer.invoke("mv:player-command", slotId, func, args),
   captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
   reloadSlot: (slotId) => ipcRenderer.invoke("mv:reload-slot", slotId),
+  // ログイン窓(YouTube/Twitch にブラウザとしてログインし、Cookie をアプリに保存する)
+  openLogin: (service) => ipcRenderer.invoke("mv:open-login", service),
   // メインプロセスからの配信開始(通知クリック)を受け取る
   onOpenLive: (cb) => ipcRenderer.on("mv:open-live", (_e, detail) => cb(detail)),
 });

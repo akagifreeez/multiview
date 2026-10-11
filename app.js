@@ -144,10 +144,24 @@ function playerCommand(slot, func, args) {
 function applyAudio(slot, attempt = 0) {
   if (!slot.kind || !slot.audio) return;
   if (desktop) {
-    // 出力は capture 経由(syncOutputs): ビュー自体は main 側で常に無音。
-    // Electron 44 には webContents.setVolume がなく、ビューのミュート解除でも
-    // 音が出ない環境があったため、capture 音をメインページから鳴らす方式に統一
-    syncOutputs();
+    // exclusive listen はビュー単位のミュート(main 側 setAudioMuted)で行う。
+    // ミュート中の窓も再生は続く(音だけ無音)ため、自動切替の分析に音が流れ続ける。
+    // 聞く窓は playVideo を明示して確実に再生を開始させる(YouTube/Twitch は
+    // 音あり autoplay を自分で拒否するため)
+    window.multiview.setListen(slot.audio.listen ? slot.id : null);
+    if (slot.audio.listen) {
+      if (slot.kind === "youtube") {
+        playerCommand(slot, "unMute", []);
+        playerCommand(slot, "playVideo", []);
+        playerCommand(slot, "setVolume", [slot.audio.volume]);
+      } else {
+        playerCommand(slot, "unMute", []);
+        playerCommand(slot, "unmute", []);
+        playerCommand(slot, "play", []);
+        playerCommand(slot, "playVideo", []);
+        playerCommand(slot, "setVolume", [slot.audio.volume / 100]);
+      }
+    }
   } else if (slot.kind === "youtube") {
     playerCommand(slot, slot.audio.listen ? "unMute" : "mute", []);
     playerCommand(slot, "setVolume", [slot.audio.volume]);
@@ -163,28 +177,6 @@ function applyAudio(slot, attempt = 0) {
   // (attempt を引数で渡さないと再送が自分自身を再登録して指数的に増える)
   if (attempt < 2) {
     setTimeout(() => { if (slot.kind && slot.audio?.listen) applyAudio(slot, attempt + 1); }, attempt === 0 ? 2000 : 5000);
-  }
-}
-
-// 聞く窓の capture 音を GainNode 経由でスピーカーに接続/切断する
-function syncOutputs() {
-  for (const s of slots) {
-    if (!s.kind) continue;
-    const m = tracker.meters.get(s.id);
-    if (!m) continue;
-    m.gain ??= audioCtx.createGain();
-    const should = !!s.audio?.listen;
-    if (should && m.outputConnected !== true) {
-      m.gain.gain.value = s.audio.volume / 100;
-      m.src.connect(m.gain);
-      m.gain.connect(audioCtx.destination);
-      m.outputConnected = true;
-    } else if (!should && m.outputConnected === true) {
-      try { m.gain.disconnect(); } catch { }
-      m.outputConnected = false;
-    } else if (should) {
-      m.gain.gain.value = s.audio.volume / 100; // 音量スライダーを反映し続ける
-    }
   }
 }
 
@@ -431,7 +423,11 @@ function renderSlot(slot) {
   volInput.addEventListener("input", () => {
     slot.audio.volume = Number(volInput.value);
     if (desktop) {
-      syncOutputs(); // 聞いている窓の GainNode 音量を更新
+      // 聞いている窓のプレイヤー音量を動かす(ビューミュート中は送っても無意味)
+      if (slot.audio.listen) {
+        if (slot.kind === "youtube") playerCommand(slot, "setVolume", [slot.audio.volume]);
+        else playerCommand(slot, "setVolume", [slot.audio.volume / 100]);
+      }
     } else if (slot.kind === "youtube") {
       playerCommand(slot, "setVolume", [slot.audio.volume]);
     } else if (slot.audio.listen) {

@@ -144,10 +144,17 @@ function playerCommand(slot, func, args) {
 function applyAudio(slot, attempt = 0) {
   if (!slot.kind || !slot.audio) return;
   if (desktop) {
-    // 音声出力はビュー単位のミュート(main 側 setAudioMuted)で制御する。
-    // ミュートは分析音に影響しないため、無音のまま自動切替の分析が回る
+    // スピーカー出力の制御はビュー単位ミュート(main 側 setAudioMuted)、
+    // 音量はプレイヤー内コマンド(player.html 中継の postMessage)で行う。
+    // ビューのミュートは分析音に影響しないため、無音のまま自動切替の分析が回る
     window.multiview.setListen(slot.audio.listen ? slot.id : null);
-    window.multiview.setVolume(slot.id, slot.audio.volume);
+    if (slot.audio.listen) {
+      if (slot.kind === "youtube") {
+        playerCommand(slot, "setVolume", [slot.audio.volume]);
+      } else {
+        playerCommand(slot, "setVolume", [slot.audio.volume / 100]);
+      }
+    }
   } else if (slot.kind === "youtube") {
     playerCommand(slot, slot.audio.listen ? "unMute" : "mute", []);
     playerCommand(slot, "setVolume", [slot.audio.volume]);
@@ -402,7 +409,11 @@ function renderSlot(slot) {
   volInput.addEventListener("input", () => {
     slot.audio.volume = Number(volInput.value);
     if (desktop) {
-      window.multiview.setVolume(slot.id, slot.audio.volume);
+      // 聞いている窓のプレイヤー音量を動かす(ビューミュート中は送っても無意味)
+      if (slot.audio.listen) {
+        if (slot.kind === "youtube") playerCommand(slot, "setVolume", [slot.audio.volume]);
+        else playerCommand(slot, "setVolume", [slot.audio.volume / 100]);
+      }
     } else if (slot.kind === "youtube") {
       playerCommand(slot, "setVolume", [slot.audio.volume]);
     } else if (slot.audio.listen) {

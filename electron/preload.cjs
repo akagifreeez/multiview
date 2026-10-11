@@ -14,7 +14,8 @@ contextBridge.exposeInMainWorld("multiview", {
   setSlots: (list) => ipcRenderer.invoke("mv:set-slots", list),
   // exclusive listen(指定スロットだけ音を出す)
   setListen: (slotId) => ipcRenderer.invoke("mv:set-listen", slotId),
-  setVolume: (slotId, vol) => ipcRenderer.invoke("mv:set-volume", slotId, vol),
+  // プレイヤー内コマンド(postMessage 中継。音量など)
+  playerCommand: (slotId, func, args) => ipcRenderer.invoke("mv:player-command", slotId, func, args),
   captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
   reloadSlot: (slotId) => ipcRenderer.invoke("mv:reload-slot", slotId),
   // メインプロセスからの配信開始(通知クリック)を受け取る

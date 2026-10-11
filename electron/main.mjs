@@ -223,9 +223,14 @@ function syncViews(event, list) {
       let view = m.views.get(item.id);
       const sourceKey = item.kind === "youtube" ? `y:${item.videoId}` : `t:${item.channel}`;
       if (!view) {
-        view = new WebContentsView({
-          webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
-        });
+      view = new WebContentsView({
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          preload: path.join(ROOT, "electron", "player-preload.cjs"),
+        },
+      });
       view.setBackgroundColor("#000000");
       view.mvKey = sourceKey;
       view.webContents.setAudioMuted(true); // 初期は無音(listen 指定で解除)
@@ -346,11 +351,12 @@ ipcMain.handle("mv:set-listen", (event, slotId) => {
   }
   return true;
 });
-// 音量(0-100)。ミュート状態と独立(解除時に反映される)
-ipcMain.handle("mv:set-volume", (event, slotId, vol) => {
+// プレイヤー内コマンド(webContents.setVolume は Electron 44 に存在しないため、
+// 音量などは player.html 経由で YouTube/Twitch のプレイヤー API に送る)
+ipcMain.handle("mv:player-command", (event, slotId, func, args) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const view = managerFor(win).views.get(slotId);
-  if (view) view.webContents.setVolume(Math.min(1, Math.max(0, (Number(vol) || 0) / 100)));
+  if (view) view.webContents.send("player-command", { mv: "player-command", func, args: args ?? [] });
   return true;
 });
 // 自動音声切替用: 各ビューの音声を分析するための capture ID(要求元窓限定・10 秒有効)

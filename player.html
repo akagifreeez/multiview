@@ -32,6 +32,12 @@
         f.contentWindow.postMessage(JSON.stringify({ event: "command", func: e.data.func, args: e.data.args ?? [] }), "*");
       }
     });
+    // メインプロセスからのプレイヤー操作(音量など)は preload の playerBridge で届く
+    if (window.playerBridge) {
+      window.playerBridge.onCommand((d) => {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func: d.func, args: d.args ?? [] }), "*");
+      });
+    }
 
     function kick() {
       // listening(イベント購読)を先に送ってから再生開始とミュート解除。

@@ -162,6 +162,9 @@
   // ── ポーリング: ライブ開始の検知と自動オープン ──
 
   async function poll() {
+    // 外部セット(set-slots)直後の猶予中は自動オープンしない(窓が増殖するのを防ぐ)
+    const hold = Number(localStorage.getItem("multiview.externalHoldUntil") ?? 0);
+    if (Date.now() < hold) return;
     let cache;
     try {
       cache = desktop ? await window.multiview.liveCheck() : await (await fetch("/api/live-check")).json();

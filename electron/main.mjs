@@ -599,8 +599,12 @@ async function setSlotsExternal(slots) {
       ? { id: crypto.randomUUID(), kind: "youtube", videoId: s.videoId, audio: { volume: 100, listen: false } }
       : { id: crypto.randomUUID(), kind: "twitch", channel: s.channel, audio: { volume: 100, listen: false } })
     .filter(s => (s.kind === "youtube" && /^[\w-]{11}$/.test(s.videoId)) || (s.kind === "twitch" && /^[A-Za-z0-9_]{3,25}$/.test(s.channel)));
+  // リロード直後の監視 poll による自動オープン(ライブ検知→追加)を 90 秒止める。
+  // ないと「セット→検知で追加→増える」を繰り返す
   await win.webContents.executeJavaScript(
-    `localStorage.setItem("multiview.default.slots.v2", ${JSON.stringify(JSON.stringify(clean))}); location.reload();`);
+    `localStorage.setItem("multiview.externalHoldUntil", String(Date.now() + 90000));
+     localStorage.setItem("multiview.default.slots.v2", ${JSON.stringify(JSON.stringify(clean))});
+     location.reload();`);
   return { ok: true, count: clean.length };
 }
 

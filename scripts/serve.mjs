@@ -70,6 +70,16 @@ export async function startServer(port = 8813, opts = {}) {
   if (route === "/api/status" && req.method === "GET") {
     return json(res, 200, { desktop: typeof opts.status === "function" ? opts.status() : null });
   }
+  // 外部からの窓セット命令(デスクトップ版のみ)。body: { slots: [{kind, videoId|channel}] }
+  // 既存窓を全て閉じて指定の窓を開く(renderer の localStorage も main が更新する)。
+  // ループバック listen のため外部からは届かない(自機の自動化用)
+  if (route === "/api/set-slots" && req.method === "POST" && typeof opts.setSlots === "function") {
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { error: "bad json" }); }
+    if (!Array.isArray(body?.slots)) return json(res, 400, { error: "slots array required" });
+    const result = await opts.setSlots(body.slots);
+    return json(res, result?.error ? 400 : 200, result ?? {});
+  }
   return json(res, 404, { error: "unknown api" });
   }
 

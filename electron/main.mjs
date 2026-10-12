@@ -575,6 +575,8 @@ if (!gotLock) {
   });
 
 // 内蔵サーバの /api/status で窓の状態を外部から確認できるようにする(デバッグ・遠隔確認用)
+// /api/set-slots で窓構成を外部から指示できる(自機の自動化用・ループバックのみ)。
+// renderer の localStorage を書き換えてリロードする形なので、既存窓は全て入れ替わる
 function desktopStatus() {
   return {
     windows: [...viewManagers.entries()].map(([winId, m]) => ({
@@ -589,10 +591,23 @@ function desktopStatus() {
   };
 }
 
+async function setSlotsExternal(slots) {
+  const win = [...wins.values()][0];
+  if (!win) return { error: "no window" };
+  const clean = slots
+    .map(s => s.kind === "youtube"
+      ? { id: crypto.randomUUID(), kind: "youtube", videoId: s.videoId, audio: { volume: 100, listen: false } }
+      : { id: crypto.randomUUID(), kind: "twitch", channel: s.channel, audio: { volume: 100, listen: false } })
+    .filter(s => (s.kind === "youtube" && /^[\w-]{11}$/.test(s.videoId)) || (s.kind === "twitch" && /^[A-Za-z0-9_]{3,25}$/.test(s.channel)));
+  await win.webContents.executeJavaScript(
+    `localStorage.setItem("multiview.default.slots.v2", ${JSON.stringify(JSON.stringify(clean))}); location.reload();`);
+  return { ok: true, count: clean.length };
+}
+
   app.whenReady().then(async () => {
     // 内蔵サーバ(静的配信 + 監視 API)。Web 版 serve.mjs と同じコードを使う
     try {
-      await startServer(APP_PORT, { status: desktopStatus });
+      await startServer(APP_PORT, { status: desktopStatus, setSlots: setSlotsExternal });
     } catch (e) {
       const msg = `ポート ${APP_PORT} が使用中のため起動できません(Web 版サーバを起動している場合は終了してください)。`;
       console.error(msg, e?.message ?? "");

@@ -25,6 +25,10 @@ contextBridge.exposeInMainWorld("multiview", {
   chatUnsubscribe: (slotId) => ipcRenderer.invoke("mv:chat:unsubscribe", slotId),
   chatSetBounds: (slotId, rect) => ipcRenderer.invoke("mv:chat:set-bounds", slotId, rect),
   chatRemoveSlot: (slotId) => ipcRenderer.invoke("mv:chat:remove-slot", slotId),
+  // アーカイブ閲覧・時間同期
+  archiveList: (channelId) => ipcRenderer.invoke("mv:archive-list", channelId),
+  videoStartTs: (videoId) => ipcRenderer.invoke("mv:video-start-ts", videoId),
+  playerState: (slotId) => ipcRenderer.invoke("mv:player-state", slotId),
   // メインプロセスからの配信開始(通知クリック)を受け取る
   onOpenLive: (cb) => ipcRenderer.on("mv:open-live", (_e, detail) => cb(detail)),
 });

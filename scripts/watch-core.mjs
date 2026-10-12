@@ -105,6 +105,38 @@ async function checkTwitch(item) {
   }
 }
 
+// ── アーカイブ閲覧・時間同期用 ────────────────
+
+const rssCache = new Map(); // channelId → { at, entries }
+const startTsCache = new Map(); // videoId → epoch seconds
+
+// チャンネルの最近の動画(RSS・15件・5分キャッシュ)
+export async function ytRecentVideos(channelId) {
+  const cached = rssCache.get(channelId);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.entries;
+  const res = await fetchWithTimeout(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, { headers: UA_HEADERS }, 15000);
+  if (!res.ok) throw new Error(`RSS ${res.status}`);
+  const xml = await res.text();
+  const entries = [...xml.matchAll(/<entry>[\s\S]*?<yt:videoId>([\w-]{11})<\/yt:videoId>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<published>([^<]+)<\/published>[\s\S]*?<\/entry>/g)]
+    .map(m => ({ videoId: m[1], title: m[2].trim(), published: m[3] }));
+  rssCache.set(channelId, { at: Date.now(), entries });
+  return entries;
+}
+
+// 動画の配信開始時刻(watch ページの startTimestamp・エポック秒)。アーカイブの時間同期の基準。
+// ライブ配信中/アーカイブ両方で入る。1 日キャッシュ
+export async function ytVideoStartTs(videoId) {
+  const cached = startTsCache.get(videoId);
+  if (cached !== undefined) return cached;
+  const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 20000);
+  if (!res.ok) return null;
+  const text = await res.text();
+  const iso = text.match(/"startTimestamp":"([^"]+)"/)?.[1];
+  const sec = iso ? Math.round(Date.parse(iso) / 1000) : null;
+  if (sec !== null) startTsCache.set(videoId, sec);
+  return sec;
+}
+
 // 監視マネージャ: リスト永続化 + 60 秒キャッシュ付きのライブチェック
 export class WatchManager {
   constructor(watchFile, crypto) {

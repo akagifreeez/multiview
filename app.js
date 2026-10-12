@@ -73,6 +73,7 @@ function normalizeSlot(s) {
     kind: s.kind,
     videoId: s.videoId,
     channel: s.channel,
+    syncStartTs: Number.isFinite(s.syncStartTs) ? s.syncStartTs : undefined,
     audio: {
       volume: Number.isFinite(vol) ? Math.min(100, Math.max(0, Math.round(vol))) : 100,
       listen: s.audio?.listen === true,
@@ -473,7 +474,247 @@ function renderSlot(slot) {
   return root;
 }
 
-// ── ビュー配置(デスクトップ版)────────────────
+// ── アーカイブパネル(デスクトップ版)──────────────
+// 監視中の YouTube チャンネルの最近の動画を一覧し、窓に開く。
+// 開くときに配信開始時刻(startTimestamp)を取得して slot.syncStartTs に保存。
+// 「同期」パネルがこの時刻を使って実時刻合わせをする。
+
+const LS_ARCHIVE = `multiview.${PROFILE}.archiveChannel`;
+
+function openArchiveSlot(videoId) {
+  const slot = { id: crypto.randomUUID(), kind: "youtube", videoId, audio: { volume: 100, listen: false } };
+  slots.push(slot);
+  saveSlots();
+  grid.append(renderSlot(slot));
+  emptyHint.hidden = true;
+  pushLayout();
+  return slot;
+}
+
+function initArchivePanel() {
+  const backdrop = document.getElementById("archive-backdrop");
+  const listEl = document.getElementById("archive-list");
+
+  async function render() {
+    const watchData = await window.multiview.watchList();
+    const channels = (watchData.list ?? []).filter(w => w.kind === "youtube" && w.channelId);
+    if (!channels.length) {
+      listEl.replaceChildren(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "監視中の YouTube チャンネルがありません。" }));
+      return;
+    }
+    const last = localStorage.getItem(LS_ARCHIVE);
+    listEl.replaceChildren();
+    for (const ch of channels) {
+      const head = document.createElement("button");
+      head.className = "arch-channel" + (ch.channelId === last ? " open" : "");
+      head.textContent = (ch.label ?? ch.channelId) + " ▸";
+      listEl.append(head);
+      const body = document.createElement("div");
+      body.className = "arch-videos";
+      listEl.append(body);
+      if (ch.channelId !== last && listEl.querySelectorAll(".arch-channel.open").length) continue;
+      await fillVideos(body, ch.channelId);
+      head.addEventListener("click", async () => {
+        listEl.querySelectorAll(".arch-videos").forEach(v => { v.replaceChildren(); });
+        listEl.querySelectorAll(".arch-channel").forEach(h => h.classList.remove("open"));
+        head.classList.add("open");
+        localStorage.setItem(LS_ARCHIVE, ch.channelId);
+        await fillVideos(body, ch.channelId);
+      });
+    }
+  }
+
+  async function fillVideos(body, channelId) {
+    body.append(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "読み込み中…" }));
+    try {
+      const vids = await window.multiview.archiveList(channelId);
+      body.replaceChildren();
+      for (const v of vids) {
+        const row = document.createElement("div");
+        row.className = "arch-video";
+        const meta = document.createElement("div");
+        meta.className = "arch-meta";
+        const t = document.createElement("span");
+        t.className = "arch-title";
+        t.textContent = v.title;
+        const d = document.createElement("span");
+        d.className = "arch-date";
+        const pd = new Date(v.published);
+        d.textContent = `${pd.getMonth() + 1}/${pd.getDate()} ${String(pd.getHours()).padStart(2, "0")}:${String(pd.getMinutes()).padStart(2, "0")}`;
+        meta.append(d, t);
+        const open = document.createElement("button");
+        open.className = "btn btn-secondary btn-small";
+        open.textContent = "開く";
+        open.addEventListener("click", async () => {
+          const slot = openArchiveSlot(v.videoId);
+          const ts = await window.multiview.videoStartTs(v.videoId);
+          if (ts) { slot.syncStartTs = ts; saveSlots(); }
+          toast("アーカイブを開きました" + (ts ? `(配信開始 ${new Date(ts * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""));
+        });
+        row.append(meta, open);
+        body.append(row);
+      }
+    } catch (e) {
+      body.replaceChildren(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "取得に失敗しました: " + (e?.message ?? e) }));
+    }
+  }
+
+  document.getElementById("archive-btn").addEventListener("click", () => {
+    backdrop.hidden = false;
+    window.multiviewSetViews?.(true); // モーダルを前面に出す(ビューを退ける)
+    render();
+  });
+  document.getElementById("archive-close").addEventListener("click", () => {
+    backdrop.hidden = true;
+    window.multiviewSetViews?.(false);
+  });
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) { backdrop.hidden = true; window.multiviewSetViews?.(false); }
+  });
+}
+
+// ── 時間同期パネル(デスクトップ版)──────────────
+// 「見たい瞬間の実時刻」を指定すると、開いている YouTube 窓がそれぞれの
+// 配信開始時刻(slot.syncStartTs)からの差分へ自動シークする。
+
+let syncAlignAt = 0;        // 最後に揃えた時刻(Date.now()/1000)
+let syncTarget = 0;         // そのとき指定された実時刻(エポック秒)
+let syncTimer = null;
+
+function fmtTime(sec) {
+  if (!Number.isFinite(sec)) return "--:--";
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(s).padStart(2, "0")}`;
+}
+
+function toLocalInputValue(epochSec) {
+  const d = new Date(epochSec * 1000);
+  const p = (n, i = 2) => String(n).padStart(i, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function initSyncPanel() {
+  const backdrop = document.getElementById("sync-backdrop");
+  const slotsEl = document.getElementById("sync-slots");
+  const targetEl = document.getElementById("sync-target");
+
+  const ytSlots = () => slots.filter(s => s.kind === "youtube" && s.videoId);
+
+  function renderRows() {
+    const rows = ytSlots();
+    if (!rows.length) {
+      slotsEl.replaceChildren(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "開いている YouTube 窓がありません。" }));
+      return;
+    }
+    slotsEl.replaceChildren();
+    for (const s of rows) {
+      const row = document.createElement("div");
+      row.className = "sync-row";
+      row.dataset.id = s.id;
+      const label = document.createElement("span");
+      label.className = "sync-label";
+      label.textContent = slotLabel(s);
+      const start = document.createElement("span");
+      start.className = "sync-start";
+      start.textContent = s.syncStartTs
+        ? "開始 " + new Date(s.syncStartTs * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+        : "開始時刻不明(アーカイブパネルから開くと取得できます)";
+      const time = document.createElement("span");
+      time.className = "sync-time";
+      time.textContent = "--:--";
+      time.dataset.time = "";
+      const nudge = (delta) => async () => {
+        const st = await window.multiview.playerState(s.id);
+        if (!st) return;
+        playerCommand(s, "seekTo", [Math.max(0, (st.time ?? 0) + delta), true]);
+      };
+      const mk = (txt, delta) => {
+        const b = document.createElement("button");
+        b.className = "btn btn-secondary btn-small";
+        b.textContent = txt;
+        b.addEventListener("click", nudge(delta));
+        return b;
+      };
+      const pp = document.createElement("button");
+      pp.className = "btn btn-secondary btn-small";
+      pp.textContent = "▶/⏸";
+      pp.addEventListener("click", async () => {
+        const st = await window.multiview.playerState(s.id);
+        playerCommand(s, st?.playing ? "pauseVideo" : "playVideo", []);
+      });
+      row.append(label, start, time, mk("-60", -60), mk("-10", -10), mk("+10", 10), mk("+60", 60), pp);
+      slotsEl.append(row);
+    }
+  }
+
+  async function tick() {
+    for (const row of slotsEl.querySelectorAll(".sync-row")) {
+      const s = slots.find(x => x.id === row.dataset.id);
+      if (!s) continue;
+      const st = await window.multiview.playerState(s.id);
+      const el = row.querySelector(".sync-time");
+      if (el && st) el.textContent = fmtTime(st.time) + " / " + fmtTime(st.duration);
+    }
+  }
+
+  function align(resync = false) {
+    let target = resync
+      ? syncTarget + (Date.now() / 1000 - syncAlignAt)
+      : Math.floor(new Date(targetEl.value).getTime() / 1000);
+    if (!Number.isFinite(target)) { toast("時刻を指定してください"); return; }
+    syncTarget = target;
+    syncAlignAt = Date.now() / 1000;
+    for (const s of ytSlots()) {
+      if (!s.syncStartTs) continue;
+      const offset = target - s.syncStartTs;
+      if (offset < 0) continue; // 配信開始前の時刻は飛ばす
+      playerCommand(s, "seekTo", [offset, true]);
+      playerCommand(s, "playVideo", []);
+    }
+    toast("実時刻 " + new Date(target * 1000).toLocaleTimeString("ja-JP") + " に揃えました");
+  }
+
+  document.getElementById("sync-btn").addEventListener("click", () => {
+    backdrop.hidden = false;
+    window.multiviewSetViews?.(true);
+    if (!targetEl.value) {
+      // 初期値: 開いている窓の最も新しい配信開始時刻
+      const newest = Math.max(0, ...ytSlots().map(s => s.syncStartTs ?? 0));
+      targetEl.value = toLocalInputValue(newest || Date.now() / 1000);
+    }
+    renderRows();
+    clearInterval(syncTimer);
+    syncTimer = setInterval(tick, 1000);
+  });
+  document.getElementById("sync-close").addEventListener("click", () => {
+    backdrop.hidden = true;
+    window.multiviewSetViews?.(false);
+    clearInterval(syncTimer);
+  });
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) {
+      backdrop.hidden = true;
+      window.multiviewSetViews?.(false);
+      clearInterval(syncTimer);
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !backdrop.hidden) {
+      backdrop.hidden = true;
+      window.multiviewSetViews?.(false);
+      clearInterval(syncTimer);
+    }
+  });
+  document.getElementById("sync-align").addEventListener("click", () => align(false));
+  document.getElementById("sync-resync").addEventListener("click", () => align(true));
+  document.getElementById("sync-playall").addEventListener("click", () => {
+    for (const s of ytSlots()) playerCommand(s, "playVideo", []);
+  });
+  document.getElementById("sync-pauseall").addEventListener("click", () => {
+    for (const s of ytSlots()) playerCommand(s, "pauseVideo", []);
+  });
+}
 // スロットの視聴領域(.slot-stage)の矩形を main へ送り、WebContentsView を配置させる。
 // rect を 1 つも送らない(空配列)とビューが全て隠れる。監視パネルなど
 // モーダルを前面に出したいときは hideViews=true で呼ぶ。
@@ -524,6 +765,11 @@ function setViewsHidden(hidden) {
 
 window.addEventListener("resize", () => pushLayout());
 window.addEventListener("scroll", () => pushLayout(), { passive: true });
+
+// ── ビュー配置(デスクトップ版)────────────────
+// スロットの視聴領域(.slot-stage)の矩形を main へ送り、WebContentsView を配置させる。
+// rect を 1 つも送らない(空配列)とビューが全て隠れる。監視パネルなど
+// モーダルを前面に出したいときは hideViews=true で呼ぶ。
 
 function addSlot() {
   const slot = { id: crypto.randomUUID() };
@@ -632,4 +878,8 @@ if (desktop) {
   voiceBtn.hidden = false;
   voiceBtn.setAttribute("aria-pressed", String(voiceBoost));
   loginBtn.hidden = false;
+  document.getElementById("archive-btn").hidden = false;
+  document.getElementById("sync-btn").hidden = false;
+  initArchivePanel();
+  initSyncPanel();
 }

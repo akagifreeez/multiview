@@ -19,6 +19,7 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { WatchManager } from "../scripts/watch-core.mjs";
 import { startServer } from "../scripts/serve.mjs";
+import { ytRecentVideos, ytVideoStartTs } from "../scripts/watch-core.mjs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -453,6 +454,16 @@ ipcMain.handle("mv:capture-ids", (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const m = managerFor(win);
   return [...m.views.keys()].map(id => ({ id, sourceId: m.views.get(id).webContents.getMediaSourceId(event.sender) }));
+});
+
+// アーカイブ閲覧・時間同期
+ipcMain.handle("mv:archive-list", (_e, channelId) => ytRecentVideos(channelId));
+ipcMain.handle("mv:video-start-ts", (_e, videoId) => ytVideoStartTs(videoId));
+ipcMain.handle("mv:player-state", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const view = managerFor(win).views.get(slotId);
+  if (!view) return null;
+  return view.webContents.executeJavaScript("window.getState ? window.getState() : null").catch(() => null);
 });
 
 ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {

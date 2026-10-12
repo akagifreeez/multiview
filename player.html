@@ -17,6 +17,8 @@
 
     const q = new URLSearchParams(location.search);
     const f = document.getElementById("p");
+    const mvState = { time: 0, duration: 0, playing: false };
+    window.getState = () => mvState;
 
     if (q.get("kind") === "youtube") {
       // mute=1 を付けない: 音声パイプラインを生かす(スピーカーはホスト側の
@@ -30,7 +32,17 @@
     window.addEventListener("message", (e) => {
       if (e.data && e.data.mv === "player-command") {
         f.contentWindow.postMessage(JSON.stringify({ event: "command", func: e.data.func, args: e.data.args ?? [] }), "*");
+        return;
       }
+      // YouTube API からの状態配信を記録する(時間同期パネルが main 経由で読む)
+      try {
+        const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (d.event === "infoDelivery" && d.info) {
+          if (d.info.currentTime !== undefined) mvState.time = d.info.currentTime;
+          if (d.info.duration !== undefined) mvState.duration = d.info.duration;
+          if (d.info.playerState !== undefined) mvState.playing = d.info.playerState === 1;
+        }
+      } catch { }
     });
     // メインプロセスからのプレイヤー操作(音量など)は preload の playerBridge で届く
     if (window.playerBridge) {

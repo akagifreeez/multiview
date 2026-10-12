@@ -16,6 +16,8 @@
         <button class="segmented-item" data-cols="3" role="radio" aria-checked="false">3</button>
       </div>
       <button class="btn btn-secondary" id="voice-boost" aria-pressed="false" hidden title="声の帯域を強調して聞きやすくする(低域/高域を絞る)">声強調</button>
+      <button class="btn btn-secondary" id="archive-btn" hidden title="監視チャンネルの過去配信(アーカイブ)を開く">アーカイブ</button>
+      <button class="btn btn-secondary" id="sync-btn" hidden title="複数のアーカイブを実際の時刻で揃えて再生する">同期</button>
       <button class="btn btn-secondary" id="login-btn" hidden title="YouTube/Twitch にログインする(年齢制限や一部の埋め込み不可チャンネルが視聴できるようになる場合があります)">ログイン</button>
       <button class="btn btn-secondary" id="open-watch">監視</button>
       <button class="btn btn-secondary" id="new-window" title="別ウィンドウで新しいプロファイルを開く">+ ウィンドウ</button>
@@ -99,6 +101,47 @@
       </label>
       <ul class="watch-list" id="watch-list"></ul>
       <p class="watch-note" id="watch-note">監視はこのページを開いている間、60 秒間隔で確認されます。</p>
+    </div>
+  </div>
+
+  <!-- アーカイブパネル -->
+  <div class="panel-backdrop" id="archive-backdrop" hidden>
+    <div class="panel" role="dialog" aria-label="アーカイブ">
+      <div class="panel-header">
+        <h2 class="panel-title">アーカイブ</h2>
+        <button class="iconbtn" id="archive-close" aria-label="閉じる">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+      <p class="watch-note">監視中の YouTube チャンネルの最近の配信・動画。開くと窓に追加されます(配信開始時刻も取得するので「同期」で揃えられます)。</p>
+      <div class="archive-list" id="archive-list"><p class="watch-empty">読み込み中…</p></div>
+    </div>
+  </div>
+
+  <!-- 時間同期パネル -->
+  <div class="panel-backdrop" id="sync-backdrop" hidden>
+    <div class="panel" role="dialog" aria-label="時間同期">
+      <div class="panel-header">
+        <h2 class="panel-title">時間同期</h2>
+        <button class="iconbtn" id="sync-close" aria-label="閉じる">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+      <p class="watch-note">「見たい瞬間の実時刻」を指定すると、開いている YouTube 窓がそれぞれの配信開始時刻からの差分に自動シークします(コラボ配信の視点合わせ用)。</p>
+      <div class="sync-controls">
+        <input class="watch-input" id="sync-target" type="datetime-local" step="1" aria-label="見たい瞬間の実時刻">
+        <button class="btn btn-primary" id="sync-align" type="button">揃えて再生</button>
+        <button class="btn btn-secondary" id="sync-resync" type="button">再同期</button>
+      </div>
+      <div class="sync-global">
+        <button class="btn btn-secondary btn-small" id="sync-playall" type="button">全部再生</button>
+        <button class="btn btn-secondary btn-small" id="sync-pauseall" type="button">全部一時停止</button>
+      </div>
+      <div class="sync-slots" id="sync-slots"><p class="watch-empty">開いている YouTube 窓がありません。</p></div>
     </div>
   </div>
 

@@ -72,12 +72,16 @@
       li.className = "watch-item";
 
       const dot = document.createElement("span");
-      dot.className = "watch-dot" + (item.live === true ? " live" : "");
-      dot.title = item.live === true ? "配信中" : item.live === false ? "オフライン" : "状態不明";
+      // ライブ=緑 / 配信予定=黄 / それ以外=グレー
+      dot.className = "watch-dot" + (item.live === true ? " live" : item.upcoming ? " upcoming" : "");
+      dot.title = item.live === true ? "配信中" : item.upcoming ? "配信予定" : "オフライン";
 
       const name = document.createElement("span");
       name.className = "watch-name";
-      name.textContent = item.label ?? item.channel ?? "(?)" + (item.kind === "twitch" ? "" : " (YouTube)");
+      const label = item.label ?? item.channel ?? "(?)";
+      name.textContent = item.upcoming && item.startTs
+        ? `${label} — 配信予定 ${new Date(item.startTs * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
+        : label;
 
       const open = document.createElement("button");
       open.className = "btn btn-secondary btn-small";

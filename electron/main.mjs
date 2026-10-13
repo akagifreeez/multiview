@@ -694,7 +694,10 @@ async function setSlotsExternal(slots) {
             const raw = localStorage.getItem("multiview.default.slots.v2");
             const domSlots = document.querySelectorAll(".slot").length;
             const stages = [...document.querySelectorAll(".slot-stage")].map(s => Math.round(s.getBoundingClientRect().width));
-            return \`\${bridge} watch-list=\${listLen} \${adProbe} slots=\${slots} domSlots=\${domSlots} stageW=\${stages.join(",")} raw=\${raw}\`;
+            const autoOpen = localStorage.getItem("multiview.default.autoOpen");
+            const hold = Number(localStorage.getItem("multiview.externalHoldUntil") ?? 0);
+            const holdRemain = Math.round((hold - Date.now()) / 1000);
+            return \`\${bridge} watch-list=\${listLen} \${adProbe} slots=\${slots} domSlots=\${domSlots} stageW=\${stages.join(",")} autoOpen=\${autoOpen} holdRemain=\${holdRemain}s raw=\${raw}\`;
           })()`);
           console.log("probe:", probe.replace("blocked=?", `blocked=${blockedCount}`));
         } catch (e) {

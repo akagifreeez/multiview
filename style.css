@@ -465,6 +465,8 @@ body {
 
 .watch-dot.live { background: #34c759; }
 
+.watch-dot.upcoming { background: #ffd60a; }
+
 .watch-name {
   flex: 1;
   font-size: 14px;

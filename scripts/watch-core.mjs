@@ -47,16 +47,17 @@ async function resolveChannelId(item, onItemChanged) {
   return true;
 }
 
-const liveCache = new Map(); // videoId → { at, live } 3分キャッシュ(判定の帯域削減)
+const liveCache = new Map(); // videoId → { at, state } 3分キャッシュ(判定の帯域削減)
 
-// ライブ判定: 動画ページの "isLiveNow":true だけを信頼する。
+// 動画の状態判定: ライブ中(isLiveNow:true)と配信予定(upcomingEventData+開始時刻)を
+// 1 回のページ読みで両方取る。
 // 注意: itemprop="isLiveBroadcast" は配信終了後のアーカイブにも True が残り続けるため
 // 使えない(これで「終わった配信が配信開始」と誤検知した)
-async function ytVideoIsLive(videoId) {
+async function ytVideoState(videoId) {
   const cached = liveCache.get(videoId);
-  if (cached && Date.now() - cached.at < 3 * 60_000) return cached.live;
+  if (cached && Date.now() - cached.at < 3 * 60_000) return cached.state;
+  const state = { live: false, upcoming: false, startTs: null };
   const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 15000);
-  let live = false;
   if (res.ok && res.body) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -66,15 +67,21 @@ async function ytVideoIsLive(videoId) {
         const { done, value } = await reader.read();
         if (done) break;
         buf += dec.decode(value, { stream: true });
-        const m = buf.match(/"isLiveNow":(true|false)/);
-        if (m) { live = m[1] === "true"; break; }
+        const live = buf.match(/"isLiveNow":(true|false)/);
+        if (live) state.live = live[1] === "true";
+        if (buf.includes("upcomingEventData")) state.upcoming = true;
+        if (!state.startTs) {
+          const ts = buf.match(/"startTimestamp":"([^"]+)"/);
+          if (ts) state.startTs = Math.round(Date.parse(ts[1]) / 1000);
+        }
+        if (live) break; // isLiveNow が確定したら十分(予定枠なら最後まで読む)
       }
     } finally {
       try { await reader.cancel(); } catch { /* 既に閉じている */ }
     }
   }
-  liveCache.set(videoId, { at: Date.now(), live });
-  return live;
+  liveCache.set(videoId, { at: Date.now(), state });
+  return state;
 }
 
 async function checkYouTube(item, onItemChanged) {
@@ -87,12 +94,17 @@ async function checkYouTube(item, onItemChanged) {
   }
   try {
     // アーカイブ一覧とキャッシュを共有した取得(重複叩きによる 404/500 を避ける)。
-    // ライブ判定は最新2本まで(配信は常に最新動画として現れる)+動画ページ判定は
-    // 3分キャッシュで、毎分のフル取得を避けてレート制限を招かないようにする
+    // ライブ/予定枠は最新4本まで確認(重複投稿で枠が押し出されても検知できるように)。
+    // 動画ページ判定は 3分キャッシュで、毎分のフル取得を避けてレート制限を招かない
     const entries = await fetchChannelRss(item.channelId);
-    for (const entry of entries.slice(0, 2)) {
-      if (await ytVideoIsLive(entry.videoId)) return { live: true, videoId: entry.videoId };
+    let upcomingStartTs = null;
+    for (const entry of entries.slice(0, 4)) {
+      const st = await ytVideoState(entry.videoId);
+      if (st.live) return { live: true, videoId: entry.videoId };
+      // 予定枠(upcomingEventData+開始時刻あり)を1つ記録
+      if (!upcomingStartTs && st.upcoming && st.startTs) upcomingStartTs = st.startTs;
     }
+    if (upcomingStartTs) return { live: false, upcoming: true, startTs: upcomingStartTs };
     return { live: false };
   } catch {
     return { live: null };

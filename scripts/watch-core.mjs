@@ -49,6 +49,9 @@ async function resolveChannelId(item, onItemChanged) {
 
 const liveCache = new Map(); // videoId → { at, live } 3分キャッシュ(判定の帯域削減)
 
+// ライブ判定: 動画ページの "isLiveNow":true だけを信頼する。
+// 注意: itemprop="isLiveBroadcast" は配信終了後のアーカイブにも True が残り続けるため
+// 使えない(これで「終わった配信が配信開始」と誤検知した)
 async function ytVideoIsLive(videoId) {
   const cached = liveCache.get(videoId);
   if (cached && Date.now() - cached.at < 3 * 60_000) return cached.live;
@@ -63,8 +66,8 @@ async function ytVideoIsLive(videoId) {
         const { done, value } = await reader.read();
         if (done) break;
         buf += dec.decode(value, { stream: true });
-        const m = buf.match(/itemprop="isLiveBroadcast"\s+content="([^"]+)"/);
-        if (m) { live = m[1].toLowerCase() === "true"; break; }
+        const m = buf.match(/"isLiveNow":(true|false)/);
+        if (m) { live = m[1] === "true"; break; }
       }
     } finally {
       try { await reader.cancel(); } catch { /* 既に閉じている */ }

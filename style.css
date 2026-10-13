@@ -115,7 +115,8 @@ body {
 
 .btn-secondary:hover { background: color-mix(in srgb, var(--fill) 60%, var(--label) 8%); }
 
-#voice-boost[aria-pressed="true"] {
+#voice-boost[aria-pressed="true"],
+#free-layout[aria-pressed="true"] {
   background: var(--accent);
   color: #fff;
 }
@@ -195,6 +196,68 @@ body {
 }
 
 .grid:empty { display: none; }
+
+/* ── 自由配置 ───────────────────────────────── */
+
+.grid.free {
+  display: block;
+  position: relative;
+}
+
+.grid.free .slot {
+  position: absolute;
+  aspect-ratio: auto;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.16);
+}
+
+.grid.free .slot-bar { cursor: grab; touch-action: none; }
+
+.slot.arranging-slot { cursor: grabbing; user-select: none; }
+
+/* ドラッグ中はプレイヤー(input 側)を塞いで誤タップを防ぐ。デスクトップでは
+   この間ビューを隠し、代わりに下のプレースホルダーを出す */
+body.arranging .slot-iframe { pointer-events: none; }
+
+html.desktop body.arranging .slot-stage::after {
+  content: "窓を配置中…";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.6);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+}
+
+/* リサイズグリップ。デスクトップではビューが右下を FREE_GUT(14px)だけ
+   空けるので、グリップは HTML として出て押せる。Web 版は下の inset で
+   iframe を同じ分だけ細める */
+.grid.free .slot-player { inset: 0 14px 14px 0; }
+
+.slot-grip {
+  display: none;
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  color: var(--label);
+  box-shadow: var(--shadow-overlay);
+  place-items: center;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.grid.free .slot-grip { display: grid; }
+.slot-grip svg { width: 12px; height: 12px; }
 
 /* ── スロット(上端バー+視聴領域)──────────────── */
 

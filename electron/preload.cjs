@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld("multiview", {
   newWindow: () => ipcRenderer.invoke("mv:new-window"),
   // スロット矩形+ソースを送ってビュー(プレイヤー)を同期する
   setSlots: (list) => ipcRenderer.invoke("mv:set-slots", list),
+  // 指定スロットのビューを前面へ(自由配置で重なった窓の視認用)
+  raiseView: (slotId) => ipcRenderer.invoke("mv:raise-view", slotId),
   // exclusive listen(指定スロットだけ音を出す)
   setListen: (slotId) => ipcRenderer.invoke("mv:set-listen", slotId),
   // プレイヤー内コマンド(postMessage 中継。音量など)

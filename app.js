@@ -17,6 +17,7 @@ const PROFILE = (new URLSearchParams(location.search).get("p") ?? "default")
 
 const LS_SLOTS = `multiview.${PROFILE}.slots.v2`;
 const LS_COLS = `multiview.${PROFILE}.cols.v2`;
+const LS_FREE = `multiview.${PROFILE}.freelayout`;
 const desktop = typeof window.multiview !== "undefined";
 
 const grid = document.getElementById("grid");
@@ -72,6 +73,7 @@ function isValidSlot(s) {
 
 function normalizeSlot(s) {
   const vol = s.audio?.volume;
+  const r = s.rect;
   return {
     id: s.id,
     kind: s.kind,
@@ -79,6 +81,10 @@ function normalizeSlot(s) {
     channel: s.channel,
     video: s.video,
     syncStartTs: Number.isFinite(s.syncStartTs) ? s.syncStartTs : undefined,
+    // 自由配置の矩形(グリッドモードでは参照しない)
+    rect: (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h))
+      ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }
+      : undefined,
     audio: {
       volume: Number.isFinite(vol) ? Math.min(100, Math.max(0, Math.round(vol))) : 100,
       listen: s.audio?.listen === true,
@@ -454,6 +460,18 @@ function renderSlot(slot) {
     emptyHint.hidden = slots.length > 0;
     pushLayout();
   }
+
+  // 自由配置: バー(ボタン以外)ドラッグ=移動、右下グリップ=リサイズ
+  root.querySelector(".slot-bar").addEventListener("pointerdown", (e) => {
+    if (!freeMode || e.button !== 0) return;
+    if (e.target.closest("button, input")) return;
+    startArrangeDrag(slot, root, e, false);
+  });
+  root.querySelector(".slot-grip").addEventListener("pointerdown", (e) => {
+    if (!freeMode || e.button !== 0) return;
+    startArrangeDrag(slot, root, e, true);
+  });
+  if (freeMode && slot.rect) applyFreeRect(root, slot);
 
   const showPlayer = () => {
     slot._edit = false;
@@ -842,6 +860,12 @@ function pushLayoutData() {
       const r = stage?.getBoundingClientRect();
       if (!stage || !r || r.width < 2) return null;
       const rect = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      // 自由配置: 右下のサイズ変更グリップを HTML として出すため、ビューを内側へ
+      // 細める(Web 版は CSS の .grid.free .slot-player が同じ値で細める)
+      if (freeMode) {
+        rect.width = Math.max(80, rect.width - FREE_GUT);
+        rect.height = Math.max(60, rect.height - FREE_GUT);
+      }
       // コメントパネル(動画の右 30%)。開いている窓は動画幅を狭め、パネルを右に置く
       if (s.chatOpen && desktop) {
         const chatW = Math.min(280, Math.round(rect.width * 0.3));
@@ -857,15 +881,19 @@ function pushLayoutData() {
 
 let viewsHidden = false;
 
+let layoutScheduled = false;
+
 function pushLayout() {
-  if (!desktop) return;
-  // scroll/resize で連続発火するためスロットルする。
-  // モーダル中もビューは「隠す」だけで壊さない(壊すと再生リセット+無音になる)
-  clearTimeout(pushLayout._t);
-  pushLayout._t = setTimeout(() => {
+  if (!desktop || layoutScheduled) return;
+  // スクロール/リサイズ/ドラッグで連続発火するため rAF で合流させる。
+  // 以前の 100ms debounce だとビューの再配置がスクロールに追いつかず、
+  // 動画が古い位置に一瞬残る(残像)のでフレーム単位にした
+  layoutScheduled = true;
+  requestAnimationFrame(() => {
+    layoutScheduled = false;
     window.multiview.setSlots({ hidden: viewsHidden, list: pushLayoutData() })
       .catch(e => console.error("multiview: setSlots failed", e));
-  }, 100);
+  });
 }
 
 // モーダル(監視パネル)を出している間はビューを隠す。閉じたら戻す
@@ -881,6 +909,133 @@ function setViewsHidden(hidden) {
 window.addEventListener("resize", () => pushLayout());
 window.addEventListener("scroll", () => pushLayout(), { passive: true });
 
+// ── 自由配置 ─────────────────────────────────
+// 窓の位置・サイズを自由に変えられるモード。位置/サイズはスロットごとに
+// 保存し(rect、slots.v2 に入る)、再起動後も復元する。
+// バーをドラッグで移動、右下のグリップをドラッグでリサイズ。
+// ドラッグ中はビューを一時的に隠す。WebContentsView は常に HTML の前面に
+// 重なるため、隠さないと動画の上に来たカーソルイベントをビューに吸われて
+// ドラグが途中で止まる。隠している間も再生は続く(モーダルと同じ方式)
+
+let freeMode = false;
+const FREE_GUT = 14; // ビューを内側へ細める量(グリップを出すHTML帯の幅)
+let arrangeZ = 1; // 掴んだ窓のHTMLを他のスロットより前面に出す(ビューはIPCで前面化)
+
+const freeBtn = document.getElementById("free-layout");
+
+function applyFreeRect(root, slot) {
+  if (!root || !slot.rect) return;
+  root.style.left = `${slot.rect.x}px`;
+  root.style.top = `${slot.rect.y}px`;
+  root.style.width = `${slot.rect.w}px`;
+  root.style.height = `${slot.rect.h}px`;
+}
+
+// 新規スロットの初期矩形。置き済みの数から 3 列タイルでカスケード配置する
+function ensureFreeRect(slot) {
+  if (!freeMode || slot.rect) return;
+  const cw = grid.clientWidth || 1200;
+  const w = Math.min(640, Math.max(320, cw - 32));
+  const h = Math.round(w * 9 / 16) + 34; // 16:9 + 操作バー
+  const placed = slots.filter(s => s.rect).length;
+  const col = placed % 3;
+  const row = Math.floor(placed / 3);
+  slot.rect = {
+    x: Math.max(16, Math.min(16 + col * (w + 12), cw - w - 16)),
+    y: 16 + row * (h + 12),
+    w,
+    h,
+  };
+}
+
+function updateFreeCanvasHeight() {
+  if (!freeMode) { grid.style.minHeight = ""; return; }
+  let bottom = 0;
+  for (const s of slots) if (s.rect) bottom = Math.max(bottom, s.rect.y + s.rect.h);
+  grid.style.minHeight = `${bottom + 16}px`;
+}
+
+function setFreeMode(on, initial = false) {
+  if (freeMode === on && !initial) return;
+  freeMode = on;
+  localStorage.setItem(LS_FREE, on ? "1" : "0");
+  freeBtn.setAttribute("aria-pressed", String(on));
+  // 列数は自由配置では効かないので触れなくする
+  segmented.style.opacity = on ? "0.4" : "";
+  segmented.style.pointerEvents = on ? "none" : "";
+  segmented.title = on ? "自由配置では使えません" : "";
+  if (on) {
+    // 矩形を持たないスロット(グリッドモードで追加したもの)は現在位置を初期矩形に
+    // 変換する。.free クラスを付ける「前」に測る(適用後は絶対配置で崩れてしまう)
+    const gr = grid.getBoundingClientRect();
+    for (const s of slots) {
+      if (s.rect) continue;
+      const root = grid.querySelector(`.slot[data-id="${s.id}"]`);
+      const r = root?.getBoundingClientRect();
+      s.rect = r && r.width > 2
+        ? { x: Math.round(r.left - gr.left), y: Math.round(r.top - gr.top), w: Math.round(r.width), h: Math.round(r.height) }
+        : { x: 16, y: 16, w: 640, h: 360 + 34 };
+    }
+    grid.classList.toggle("free", on);
+    for (const s of slots) applyFreeRect(grid.querySelector(`.slot[data-id="${s.id}"]`), s);
+  } else {
+    grid.classList.toggle("free", on);
+    for (const root of grid.children) {
+      root.style.left = root.style.top = root.style.width = root.style.height = "";
+    }
+  }
+  updateFreeCanvasHeight();
+  pushLayout();
+}
+
+freeBtn.addEventListener("click", () => setFreeMode(!freeMode));
+
+// 移動(バー)/リサイズ(グリップ)の共通ドラッグ処理
+function startArrangeDrag(slot, root, e, resize) {
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const r0 = { ...slot.rect };
+  const pid = e.pointerId;
+  try { root.setPointerCapture(pid); } catch { /* 既に解放済み */ }
+  root.classList.add("arranging-slot");
+  root.style.zIndex = String(++arrangeZ);
+  document.body.classList.add("arranging");
+  if (desktop) {
+    window.multiview.raiseView?.(slot.id); // 掴んだ窓を前面へ(重なり時の視認用)
+    setViewsHidden(true);
+  }
+  const move = (ev) => {
+    if (ev.pointerId !== pid) return;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (resize) {
+      slot.rect.w = Math.max(280, Math.round(r0.w + dx));
+      slot.rect.h = Math.max(178, Math.round(r0.h + dy));
+    } else {
+      slot.rect.x = Math.round(r0.x + dx);
+      slot.rect.y = Math.round(r0.y + dy);
+    }
+    applyFreeRect(root, slot);
+    updateFreeCanvasHeight();
+    pushLayout(); // ビュー非表示中も最新矩形を lastList に入れ、ドロップで正位置に戻す
+  };
+  const up = (ev) => {
+    if (ev.pointerId !== pid) return;
+    root.removeEventListener("pointermove", move);
+    root.removeEventListener("pointerup", up);
+    root.removeEventListener("pointercancel", up);
+    root.classList.remove("arranging-slot");
+    document.body.classList.remove("arranging");
+    if (desktop) setViewsHidden(false);
+    saveSlots();
+    pushLayout();
+  };
+  root.addEventListener("pointermove", move);
+  root.addEventListener("pointerup", up);
+  root.addEventListener("pointercancel", up);
+  e.preventDefault();
+}
+
 // ── ビュー配置(デスクトップ版)────────────────
 // スロットの視聴領域(.slot-stage)の矩形を main へ送り、WebContentsView を配置させる。
 // rect を 1 つも送らない(空配列)とビューが全て隠れる。監視パネルなど
@@ -888,6 +1043,7 @@ window.addEventListener("scroll", () => pushLayout(), { passive: true });
 
 function addSlot() {
   const slot = { id: crypto.randomUUID() };
+  ensureFreeRect(slot);
   slots.push(slot);
   saveSlots();
   grid.append(renderSlot(slot));
@@ -905,6 +1061,7 @@ window.addEventListener("multiview:open-live", (e) => {
     || (source.kind === "twitch" && /^[A-Za-z0-9_]{3,25}$/.test(source.channel ?? "")));
   if (!valid) return;
   const slot = { id: crypto.randomUUID(), ...source, audio: { volume: 80, listen: false } };
+  ensureFreeRect(slot);
   slots.push(slot);
   saveSlots();
   grid.append(renderSlot(slot));
@@ -986,6 +1143,9 @@ if (PROFILE !== "default") {
 const savedCols = Number(localStorage.getItem(LS_COLS));
 setCols(savedCols === 1 || savedCols === 2 || savedCols === 3 ? savedCols : 2);
 renderAll();
+// CSS でデスクトップ版ドラッグ中のプレースホルダーを出し分けるのに使う
+document.documentElement.classList.toggle("desktop", desktop);
+setFreeMode(localStorage.getItem(LS_FREE) === "1", true);
 
 if (desktop) {
   // ビューのキャプチャ(音声出力の経路)を確立する。聞く窓の音は capture 経由で鳴る

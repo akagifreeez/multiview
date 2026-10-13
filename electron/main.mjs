@@ -442,6 +442,19 @@ ipcMain.handle("mv:new-window", () => {
 
 // スロットの配置(メインページから送られる矩形+ソース)でビューを同期する
 ipcMain.handle("mv:set-slots", (event, list) => syncViews(event, list));
+// 指定スロットのビューを前面へ(自由配置で窓が重なったときの視認用)。
+// z-order の公式 API はないため、contentView への再登録(=末尾追加)で前面化する
+ipcMain.handle("mv:raise-view", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const m = managerFor(win);
+  const view = m.views.get(slotId);
+  if (!view) return false;
+  win.contentView.removeChildView(view);
+  win.contentView.addChildView(view);
+  const cv = m.chatViews?.get(slotId);
+  if (cv) { win.contentView.removeChildView(cv); win.contentView.addChildView(cv); }
+  return true;
+});
 // exclusive listen: 指定スロットだけスピーカー音を有効にする(他は全て無音)
 ipcMain.handle("mv:set-listen", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -709,6 +722,64 @@ async function setSlotsExternal(slots) {
           console.log("probe:", probe.replace("blocked=?", `blocked=${blockedCount}`));
         } catch (e) {
           console.error("probe error:", e.message);
+        }
+        app.exit(0);
+      });
+    }
+
+    // デバッグ用: --probe-free で自由配置(矩形配置/ドラッグ中のビュー非表示/前面化)を実走して終了。
+    // 専用プロファイル probefree を使うため既存の localStorage には触れない
+    if (argv.includes("--probe-free")) {
+      const win = createWindow("probefree");
+      const seed = `(() => {
+        localStorage.setItem("multiview.probefree.slots.v2", JSON.stringify([
+          { id: "probe-a", kind: "youtube", videoId: "dQw4w9WgXcQ", audio: { volume: 100, listen: false }, rect: { x: 40, y: 40, w: 640, h: 394 } },
+          { id: "probe-b", kind: "twitch", channel: "shirone", audio: { volume: 100, listen: false }, rect: { x: 720, y: 40, w: 640, h: 394 } },
+        ]));
+        localStorage.setItem("multiview.probefree.freelayout", "1");
+      })()`;
+      win.webContents.once("did-finish-load", async () => {
+        try {
+          await win.webContents.executeJavaScript(seed);
+          win.webContents.reload();
+          await new Promise(r => setTimeout(r, 4500));
+          const m = managerFor(win);
+          const dump = (mm) => JSON.stringify([...mm.views.keys()].map(id => {
+            const it = mm.lastList.find(x => x.id === id);
+            return { id, w: it?.rect.width, h: it?.rect.height };
+          }));
+          console.log(`probe-free: views=${m.views.size} rects=${dump(m)}`);
+          const drag = await win.webContents.executeJavaScript(`(async () => {
+            const rootEl = document.querySelector('.slot[data-id="probe-a"]');
+            const bar = rootEl?.querySelector(".slot-bar");
+            if (!bar) return "bar-missing";
+            const mk = (t, x, y) => new PointerEvent(t, { pointerId: 7, clientX: x, clientY: y, bubbles: true, button: 0 });
+            bar.dispatchEvent(mk("pointerdown", 100, 100));
+            await new Promise(r => setTimeout(r, 250));
+            const hiddenDuring = document.body.classList.contains("arranging");
+            rootEl.dispatchEvent(mk("pointermove", 160, 140));
+            rootEl.dispatchEvent(mk("pointermove", 220, 180));
+            await new Promise(r => setTimeout(r, 350));
+            rootEl.dispatchEvent(mk("pointerup", 220, 180));
+            await new Promise(r => setTimeout(r, 450));
+            return JSON.stringify({
+              hiddenDuring,
+              left: rootEl.style.left, top: rootEl.style.top,
+              saved: JSON.parse(localStorage.getItem("multiview.probefree.slots.v2"))[0].rect,
+            });
+          })()`);
+          console.log("probe-free: drag:", drag);
+          await new Promise(r => setTimeout(r, 400));
+          console.log(`probe-free: after rects=${dump(managerFor(win))}`);
+          const raised = await win.webContents.executeJavaScript(
+            `window.multiview.raiseView("probe-b").then(() => "raise-ok").catch(e => "raise-err:" + e.message)`);
+          console.log("probe-free:", raised);
+          await win.webContents.executeJavaScript(`(() => {
+            localStorage.removeItem("multiview.probefree.slots.v2");
+            localStorage.removeItem("multiview.probefree.freelayout");
+          })()`);
+        } catch (e) {
+          console.error("probe-free error:", e.message);
         }
         app.exit(0);
       });

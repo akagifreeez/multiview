@@ -95,6 +95,41 @@ class AdblockEngine {
     this.allowRules = [];   // @@ ルール
     this.ruleCount = 0;
     this.listVersion = "";
+    // 高速化: パターン中の 4 文字以上のリテラル列を鍵にしたインデックス。
+    // 正規表現が URL にマッチするなら鍵も必ず URL に含まれるため、鍵が無いルールは
+    // 評価を丸ごとスキップできる(78k ルールの線形走査がメインプロセスを詰まらせていた)
+    this.allowIndex = new Map();
+    this.blockIndex = new Map();
+    this.allowAny = [];
+    this.blockAny = [];
+  }
+
+  // パターンからインデックス鍵(小文字リテラルの先頭6字)とリテラル全体を取り出す。
+  // 鍵が URL に含まれなければ正規表現は絶対にマッチしないので評価をスキップできる
+  literalKey(pattern) {
+    let p = pattern;
+    if (p.startsWith("||")) p = p.slice(2);
+    else if (p.startsWith("|")) p = p.slice(1);
+    let best = "", cur = "";
+    for (const c of p.toLowerCase()) {
+      if (c === "*" || c === "^" || c === "|") {
+        if (cur.length > best.length) best = cur;
+        cur = "";
+      } else cur += c;
+    }
+    if (cur.length > best.length) best = cur;
+    // 6 文字以上のリテラル列を持つルールだけインデックス化する(短いものは常に全走査)
+    return best.length >= 6 ? { key: best.slice(0, 6), run: best } : null;
+  }
+
+  indexRule(map, anyList, key, rule) {
+    if (key) {
+      let arr = map.get(key);
+      if (!arr) { arr = []; map.set(key, arr); }
+      arr.push(rule);
+    } else {
+      anyList.push(rule);
+    }
   }
 
   // 1 行をルール化。採用しない行は null
@@ -113,7 +148,8 @@ class AdblockEngine {
     if (!line) return null;
     try {
       const re = ruleToRegExp(line);
-      return { isAllow, re, options };
+      const keyInfo = this.literalKey(line);
+      return { isAllow, re, options, key: keyInfo?.key ?? null, run: keyInfo?.run ?? null };
     } catch {
       return null;
     }
@@ -129,11 +165,18 @@ class AdblockEngine {
       if (line.startsWith("! Version:")) this.listVersion = line.slice(10).trim();
       const parsed = this.parseLine(line);
       if (!parsed) continue;
-      (parsed.isAllow ? allow : block).push({ re: parsed.re, options: parsed.options });
+      (parsed.isAllow ? allow : block).push({ re: parsed.re, options: parsed.options, key: parsed.key, run: parsed.run });
     }
     this.blockRules = block;
     this.allowRules = allow;
     this.ruleCount = block.length + allow.length;
+    // インデックスを再構築
+    this.allowIndex = new Map();
+    this.blockIndex = new Map();
+    this.allowAny = [];
+    this.blockAny = [];
+    for (const r of allow) this.indexRule(this.allowIndex, this.allowAny, r.key, r);
+    for (const r of block) this.indexRule(this.blockIndex, this.blockAny, r.key, r);
     return this.ruleCount;
   }
 
@@ -144,15 +187,40 @@ class AdblockEngine {
     const isThird = sourceDomain ? !this.isSubdomainOf(this.hostOf(lower), sourceDomain) : null;
 
     // 先に例外(@@)を評価
-    for (const r of this.allowRules) {
-      if (!r.re.test(lower)) continue;
-      if (!this.optionsMatch(r.options, lower, mapped, isThird, sourceDomain)) continue;
-      return false;
+    if (this.hasMatch(this.allowIndex, this.allowAny, lower)) {
+      for (const r of this.candidates(this.allowIndex, this.allowAny, lower)) {
+        if (!r.re.test(lower)) continue;
+        if (!this.optionsMatch(r.options, lower, mapped, isThird, sourceDomain)) continue;
+        return false;
+      }
     }
-    for (const r of this.blockRules) {
+    for (const r of this.candidates(this.blockIndex, this.blockAny, lower)) {
       if (!r.re.test(lower)) continue;
       if (!this.optionsMatch(r.options, lower, mapped, isThird, sourceDomain)) continue;
       return true;
+    }
+    return false;
+  }
+
+  candidates(index, anyList, lower) {
+    // 鍵(6文字)の窓で候補を集め、リテラル全体が含まれるものだけ残す
+    const seen = anyList.slice();
+    for (let i = 0; i + 6 <= lower.length; i++) {
+      const arr = index.get(lower.slice(i, i + 6));
+      if (arr) {
+        for (const r of arr) {
+          if (seen.includes(r)) continue;
+          if (lower.includes(r.run)) seen.push(r);
+        }
+      }
+    }
+    return seen;
+  }
+
+  hasMatch(index, anyList, lower) {
+    if (anyList.length) return true;
+    for (let i = 0; i + 4 <= lower.length; i++) {
+      if (index.has(lower.slice(i, i + 4))) return true;
     }
     return false;
   }

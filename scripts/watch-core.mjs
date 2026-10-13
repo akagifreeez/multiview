@@ -155,15 +155,30 @@ export async function ytRecentVideos(channelId) {
 }
 
 // 動画の配信開始時刻(watch ページの startTimestamp・エポック秒)。アーカイブの時間同期の基準。
-// ライブ配信中/アーカイブ両方で入る。1 日キャッシュ
+// ライブ配信中/アーカイブ両方で入る。1 日キャッシュ。
+// ページは 1.5MB 超(丸ごと text() にするとメインプロセスが一瞬詰まる)なので
+// ストリーミングで読んで見つかり次第打ち切る
 export async function ytVideoStartTs(videoId) {
   const cached = startTsCache.get(videoId);
   if (cached !== undefined) return cached;
   const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 20000);
-  if (!res.ok) return null;
-  const text = await res.text();
-  const iso = text.match(/"startTimestamp":"([^"]+)"/)?.[1];
-  const sec = iso ? Math.round(Date.parse(iso) / 1000) : null;
+  let sec = null;
+  if (res.ok && res.body) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    try {
+      while (buf.length < 1_200_000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const m = buf.match(/"startTimestamp":"([^"]+)"/);
+        if (m) { sec = Math.round(Date.parse(m[1]) / 1000); break; }
+      }
+    } finally {
+      try { await reader.cancel(); } catch { /* 既に閉じている */ }
+    }
+  }
   if (sec !== null) startTsCache.set(videoId, sec);
   return sec;
 }

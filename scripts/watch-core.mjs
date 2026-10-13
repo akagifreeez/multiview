@@ -47,24 +47,31 @@ async function resolveChannelId(item, onItemChanged) {
   return true;
 }
 
+const liveCache = new Map(); // videoId → { at, live } 3分キャッシュ(判定の帯域削減)
+
 async function ytVideoIsLive(videoId) {
+  const cached = liveCache.get(videoId);
+  if (cached && Date.now() - cached.at < 3 * 60_000) return cached.live;
   const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 15000);
-  if (!res.ok || !res.body) return false;
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "";
-  try {
-    while (buf.length < 900_000) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const m = buf.match(/itemprop="isLiveBroadcast"\s+content="([^"]+)"/);
-      if (m) return m[1].toLowerCase() === "true";
+  let live = false;
+  if (res.ok && res.body) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    try {
+      while (buf.length < 900_000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const m = buf.match(/itemprop="isLiveBroadcast"\s+content="([^"]+)"/);
+        if (m) { live = m[1].toLowerCase() === "true"; break; }
+      }
+    } finally {
+      try { await reader.cancel(); } catch { /* 既に閉じている */ }
     }
-  } finally {
-    try { await reader.cancel(); } catch { /* 既に閉じている */ }
   }
-  return false;
+  liveCache.set(videoId, { at: Date.now(), live });
+  return live;
 }
 
 async function checkYouTube(item, onItemChanged) {
@@ -76,9 +83,11 @@ async function checkYouTube(item, onItemChanged) {
     }
   }
   try {
-    // アーカイブ一覧とキャッシュを共有した取得(重複叩きによる 404/500 を避ける)
+    // アーカイブ一覧とキャッシュを共有した取得(重複叩きによる 404/500 を避ける)。
+    // ライブ判定は最新2本まで(配信は常に最新動画として現れる)+動画ページ判定は
+    // 3分キャッシュで、毎分のフル取得を避けてレート制限を招かないようにする
     const entries = await fetchChannelRss(item.channelId);
-    for (const entry of entries.slice(0, 3)) {
+    for (const entry of entries.slice(0, 2)) {
       if (await ytVideoIsLive(entry.videoId)) return { live: true, videoId: entry.videoId };
     }
     return { live: false };

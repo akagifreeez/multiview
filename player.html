@@ -68,6 +68,9 @@
       window.playerBridge.onCommand((d) => {
         f.contentWindow.postMessage(JSON.stringify({ event: "command", func: d.func, args: d.args ?? [] }), "*");
       });
+      // 動画上のクリック=窓を前面に(Windows のウィンドウと同じ挙動)。
+      // mousedown のみで preventDefault はしない(再生/一時停止など通常操作は妨げない)
+      window.addEventListener("mousedown", () => window.playerBridge.notifyFocus());
     }
   </script>
 </body>

@@ -852,6 +852,8 @@ function initSyncPanel() {
 // モーダルを前面に出したいときは hideViews=true で呼ぶ。
 
 function pushLayoutData() {
+  // ドラッグ中は掴んだ窓(_arranging)だけビューを生かし、他は一時非表示にする
+  const arranging = desktop && slots.some(s => s._arranging);
   return slots
     .filter(s => s.kind && !s._edit)
     .map(s => {
@@ -874,7 +876,7 @@ function pushLayoutData() {
           x: rect.x + rect.width, y: rect.y, width: chatW, height: rect.height,
         });
       }
-      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video, rect };
+      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video, hide: arranging && !s._arranging, rect };
     })
     .filter(Boolean);
 }
@@ -990,7 +992,11 @@ function setFreeMode(on, initial = false) {
 
 freeBtn.addEventListener("click", () => setFreeMode(!freeMode));
 
-// 移動(バー)/リサイズ(グリップ)の共通ドラッグ処理
+// 移動(バー)/リサイズ(グリップ)の共通ドラッグ処理。
+// デスクトップでは掴んだ窓に _arranging を付けて他のビューだけ一時非表示にする
+// (=掴んだ窓の動画は生きたまま動く。全てを隠すと Windows らしさが消えるため)。
+// 掴んだ窓のビューは HTML より前面のネイティブ層なので、カーソルが自分の動画に
+// 滑り落ちた瞬間だけイベントを吸われる(次にバーに戻れば再開する)
 function startArrangeDrag(slot, root, e, resize) {
   const startX = e.clientX;
   const startY = e.clientY;
@@ -1001,8 +1007,9 @@ function startArrangeDrag(slot, root, e, resize) {
   root.style.zIndex = String(++arrangeZ);
   document.body.classList.add("arranging");
   if (desktop) {
-    window.multiview.raiseView?.(slot.id); // 掴んだ窓を前面へ(重なり時の視認用)
-    setViewsHidden(true);
+    window.multiview.raiseView?.(slot.id);
+    slot._arranging = true;
+    pushLayout();
   }
   const move = (ev) => {
     if (ev.pointerId !== pid) return;
@@ -1017,7 +1024,7 @@ function startArrangeDrag(slot, root, e, resize) {
     }
     applyFreeRect(root, slot);
     updateFreeCanvasHeight();
-    pushLayout(); // ビュー非表示中も最新矩形を lastList に入れ、ドロップで正位置に戻す
+    pushLayout(); // ビューの再配置は rAF 合流で毎フレーム追従する
   };
   const up = (ev) => {
     if (ev.pointerId !== pid) return;
@@ -1026,7 +1033,8 @@ function startArrangeDrag(slot, root, e, resize) {
     root.removeEventListener("pointercancel", up);
     root.classList.remove("arranging-slot");
     document.body.classList.remove("arranging");
-    if (desktop) setViewsHidden(false);
+    delete slot._arranging;
+    if (desktop) pushLayout(); // 他の窓のビューを戻す
     saveSlots();
     pushLayout();
   };
@@ -1153,6 +1161,11 @@ if (desktop) {
   // ビューが新しく作られたらすぐキャプチャを張る(🔊押下から音が出るまでの遅延削減)
   window.multiview.onViewChanged?.(() => {
     ensureMeters().then(() => syncOutputs()).catch(() => { });
+  });
+  // 動画クリック等で main がビューを前面化したら HTML 側の重なりも揃える
+  window.multiview.onViewRaised?.((slotId) => {
+    const root = grid.querySelector(`.slot[data-id="${slotId}"]`);
+    if (root) root.style.zIndex = String(++arrangeZ);
   });
   voiceBtn.hidden = false;
   voiceBtn.setAttribute("aria-pressed", String(voiceBoost));

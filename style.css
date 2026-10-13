@@ -215,10 +215,11 @@ body {
 .slot.arranging-slot { cursor: grabbing; user-select: none; }
 
 /* ドラッグ中はプレイヤー(input 側)を塞いで誤タップを防ぐ。デスクトップでは
-   この間ビューを隠し、代わりに下のプレースホルダーを出す */
+   掴んでいない窓のビューを隠し、代わりに下のプレースホルダーを出す
+   (掴んだ窓は動画が生きたまま動く) */
 body.arranging .slot-iframe { pointer-events: none; }
 
-html.desktop body.arranging .slot-stage::after {
+html.desktop body.arranging .slot:not(.arranging-slot) .slot-stage::after {
   content: "窓を配置中…";
   position: absolute;
   inset: 0;

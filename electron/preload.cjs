@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("multiview", {
   setSlots: (list) => ipcRenderer.invoke("mv:set-slots", list),
   // 指定スロットのビューを前面へ(自由配置で重なった窓の視認用)
   raiseView: (slotId) => ipcRenderer.invoke("mv:raise-view", slotId),
+  // 動画クリック等で main 側が窓を前面化したことを受ける(HTML 側の重なりも揃える)
+  onViewRaised: (cb) => ipcRenderer.on("mv:view-raised", (_e, slotId) => cb(slotId)),
   // exclusive listen(指定スロットだけ音を出す)
   setListen: (slotId) => ipcRenderer.invoke("mv:set-listen", slotId),
   // プレイヤー内コマンド(postMessage 中継。音量など)

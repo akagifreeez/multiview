@@ -200,7 +200,9 @@ function windowIcon() {
   ]));
 }
 
-function createWindow(profile = "default") {
+// opts.throttle=false で背景時の rAF/タイマー抑制を無効化(画面外に置く --probe-free 用。
+// 通常窓は抑制のままだと画面外プローブで pushLayout の rAF が流れなくなるため)
+function createWindow(profile = "default", opts = {}) {
   const existing = wins.get(profile);
   if (existing) {
     existing.focus();
@@ -218,6 +220,7 @@ function createWindow(profile = "default") {
       preload: path.join(ROOT, "electron", "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: opts.throttle !== false,
     },
   });
   wins.set(profile, win);
@@ -302,6 +305,7 @@ function syncViews(event, payload) {
   // モーダル中もビューは破棄しない(visible だけ切る)。破棄すると再生位置が
   // リセットされ、音声キャプチャも切れて無音になる(過去の不具合)
   const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return false; // 終了時のレースで sender が既に無いことがある
   const m = managerFor(win);
   const list = Array.isArray(payload?.list) ? payload.list : [];
   const hidden = !!payload?.hidden;
@@ -368,9 +372,14 @@ function syncViews(event, payload) {
       }
     }
     applyLayout(m);
-    // モーダル中はビューを隠す(再生と capture は生き続ける)
-    for (const [, view] of m.views) view.setVisible(!hidden);
-    for (const [, cv] of (m.chatViews ?? new Map())) cv.setVisible(!hidden);
+    // モーダル中は全ビューを隠す(再生と capture は生き続ける)。
+    // 自由配置のドラッグ中は掴んだ1窓(item.hide=true でない)だけを生かし、
+    // 他を隠す=掴んだ窓の動画が生きたまま動く(擬似Windows風)
+    for (const item of list) {
+      const vis = !hidden && !item.hide;
+      m.views.get(item.id)?.setVisible(vis);
+      m.chatViews?.get(item.id)?.setVisible(vis);
+    }
     return true;
   } catch (e) {
     console.error("multiview: syncViews failed", e);
@@ -440,20 +449,38 @@ ipcMain.handle("mv:new-window", () => {
   return { profile: prof };
 });
 
-// スロットの配置(メインページから送られる矩形+ソース)でビューを同期する
-ipcMain.handle("mv:set-slots", (event, list) => syncViews(event, list));
 // 指定スロットのビューを前面へ(自由配置で窓が重なったときの視認用)。
-// z-order の公式 API はないため、contentView への再登録(=末尾追加)で前面化する
-ipcMain.handle("mv:raise-view", (event, slotId) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const m = managerFor(win);
+// z-order の公式 API はないため、contentView への再登録(=末尾追加)で前面化する。
+// renderer にも通知し、窓バー/グリップの HTML 側の重なりも揃える
+function raiseViewById(win, m, slotId) {
   const view = m.views.get(slotId);
   if (!view) return false;
   win.contentView.removeChildView(view);
   win.contentView.addChildView(view);
   const cv = m.chatViews?.get(slotId);
   if (cv) { win.contentView.removeChildView(cv); win.contentView.addChildView(cv); }
+  win.webContents.send("mv:view-raised", slotId);
   return true;
+}
+
+// スロットの配置(メインページから送られる矩形+ソース)でビューを同期する
+ipcMain.handle("mv:set-slots", (event, list) => syncViews(event, list));
+// 指定スロットのビューを前面へ(UI バーのドラッグ開始時など)
+ipcMain.handle("mv:raise-view", (event, slotId) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return raiseViewById(win, managerFor(win), slotId);
+});
+// 動画(ビュー内 player.html)のクリック=その窓を前面へ(Windows のウィンドウと同じ)
+ipcMain.on("mv:view-focus", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return;
+  const m = managerFor(win);
+  for (const [id, view] of m.views) {
+    if (view.webContents === event.sender) {
+      raiseViewById(win, m, id);
+      return;
+    }
+  }
 });
 // exclusive listen: 指定スロットだけスピーカー音を有効にする(他は全て無音)
 ipcMain.handle("mv:set-listen", (event, slotId) => {
@@ -730,7 +757,11 @@ async function setSlotsExternal(slots) {
     // デバッグ用: --probe-free で自由配置(矩形配置/ドラッグ中のビュー非表示/前面化)を実走して終了。
     // 専用プロファイル probefree を使うため既存の localStorage には触れない
     if (argv.includes("--probe-free")) {
-      const win = createWindow("probefree");
+      const win = createWindow("probefree", { throttle: false });
+      // 実行中にユーザーのクリックを奪わないようにする。画面外へ移すと
+      // コンポジッタが止まって rAF(pushLayout)が流れないため、画面内のまま
+      // マウスイベントを透過させる。throttle=false は他窓の下に隠れたときの保険
+      win.setIgnoreMouseEvents(true);
       const seed = `(() => {
         localStorage.setItem("multiview.probefree.slots.v2", JSON.stringify([
           { id: "probe-a", kind: "youtube", videoId: "dQw4w9WgXcQ", audio: { volume: 100, listen: false }, rect: { x: 40, y: 40, w: 640, h: 394 } },
@@ -755,22 +786,36 @@ async function setSlotsExternal(slots) {
             if (!bar) return "bar-missing";
             const mk = (t, x, y) => new PointerEvent(t, { pointerId: 7, clientX: x, clientY: y, bubbles: true, button: 0 });
             bar.dispatchEvent(mk("pointerdown", 100, 100));
-            await new Promise(r => setTimeout(r, 250));
-            const hiddenDuring = document.body.classList.contains("arranging");
+            return "down";
+          })()`);
+          await new Promise(r => setTimeout(r, 350));
+          const midList = managerFor(win).lastList.map(i => ({ id: i.id, hide: !!i.hide }));
+          await win.webContents.executeJavaScript(`(async () => {
+            const rootEl = document.querySelector('.slot[data-id="probe-a"]');
+            const mk = (t, x, y) => new PointerEvent(t, { pointerId: 7, clientX: x, clientY: y, bubbles: true, button: 0 });
             rootEl.dispatchEvent(mk("pointermove", 160, 140));
             rootEl.dispatchEvent(mk("pointermove", 220, 180));
-            await new Promise(r => setTimeout(r, 350));
+            await new Promise(r => setTimeout(r, 100));
             rootEl.dispatchEvent(mk("pointerup", 220, 180));
-            await new Promise(r => setTimeout(r, 450));
+          })()`);
+          await new Promise(r => setTimeout(r, 450));
+          const dragResult = await win.webContents.executeJavaScript(`(async () => {
+            const rootEl = document.querySelector('.slot[data-id="probe-a"]');
             return JSON.stringify({
-              hiddenDuring,
               left: rootEl.style.left, top: rootEl.style.top,
               saved: JSON.parse(localStorage.getItem("multiview.probefree.slots.v2"))[0].rect,
             });
           })()`);
-          console.log("probe-free: drag:", drag);
+          console.log("probe-free: drag:", dragResult);
+          console.log(`probe-free: during drag hide flags=${JSON.stringify(midList)} (掴んだprobe-aだけfalseが期待)`);
+          const afterList = managerFor(win).lastList.map(i => ({ id: i.id, hide: !!i.hide }));
+          console.log(`probe-free: after drag hide flags=${JSON.stringify(afterList)} (全てfalseが期待)`);
+          // 動画クリック=前面化: probe-b のビュー内で mousedown を流す
+          const viewB = managerFor(win).views.get("probe-b");
+          await viewB?.webContents.executeJavaScript(`window.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))`).catch(() => { });
           await new Promise(r => setTimeout(r, 400));
-          console.log(`probe-free: after rects=${dump(managerFor(win))}`);
+          const zB = await win.webContents.executeJavaScript(`document.querySelector('.slot[data-id="probe-b"]')?.style.zIndex ?? ""`);
+          console.log(`probe-free: click-to-front z(probe-b)=${zB} (1以上が期待)`);
           const raised = await win.webContents.executeJavaScript(
             `window.multiview.raiseView("probe-b").then(() => "raise-ok").catch(e => "raise-err:" + e.message)`);
           console.log("probe-free:", raised);

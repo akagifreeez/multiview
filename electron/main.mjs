@@ -284,7 +284,8 @@ function playerUrlFor(item) {
     q.set("v", item.videoId ?? "");
   } else {
     q.set("kind", "twitch");
-    q.set("ch", item.channel ?? "");
+    if (item.video) q.set("vod", item.video); // アーカイブ(VOD)
+    else q.set("ch", item.channel ?? "");
   }
   return `http://127.0.0.1:${APP_PORT}/player.html?${q}`;
 }
@@ -296,15 +297,20 @@ function applyLayout(m) {
   }
 }
 
-function syncViews(event, list) {
+function syncViews(event, payload) {
+  // payload: { hidden: モーダル表示中か, list: スロット矩形+ソース }
+  // モーダル中もビューは破棄しない(visible だけ切る)。破棄すると再生位置が
+  // リセットされ、音声キャプチャも切れて無音になる(過去の不具合)
   const win = BrowserWindow.fromWebContents(event.sender);
   const m = managerFor(win);
-  m.lastList = Array.isArray(list) ? list : [];
-  const keep = new Set(m.lastList.map(item => item.id));
+  const list = Array.isArray(payload?.list) ? payload.list : [];
+  const hidden = !!payload?.hidden;
+  m.lastList = list;
+  const keep = new Set(list.map(item => item.id));
   try {
-    for (const item of m.lastList) {
+    for (const item of list) {
       let view = m.views.get(item.id);
-      const sourceKey = item.kind === "youtube" ? `y:${item.videoId}` : `t:${item.channel}`;
+      const sourceKey = item.kind === "youtube" ? `y:${item.videoId}` : (item.video ? `t:${item.video}` : `t:${item.channel}`);
       if (!view) {
       view = new WebContentsView({
         webPreferences: {
@@ -353,6 +359,9 @@ function syncViews(event, list) {
       }
     }
     applyLayout(m);
+    // モーダル中はビューを隠す(再生と capture は生き続ける)
+    for (const [, view] of m.views) view.setVisible(!hidden);
+    for (const [, cv] of (m.chatViews ?? new Map())) cv.setVisible(!hidden);
     return true;
   } catch (e) {
     console.error("multiview: syncViews failed", e);

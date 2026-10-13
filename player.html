@@ -25,6 +25,9 @@
       // setAudioMuted で制御する)。音あり autoplay は YouTube が自分で拒否するため
       // 下の kick で unMute+playVideo を明示的に送る
       f.src = `https://www.youtube-nocookie.com/embed/${q.get("v")}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
+    } else if (q.get("vod")) {
+      // Twitch アーカイブ(VOD)
+      f.src = `https://player.twitch.tv/?video=${encodeURIComponent(q.get("vod"))}&parent=${location.hostname}&autoplay=true`;
     } else {
       f.src = `https://player.twitch.tv/?channel=${encodeURIComponent(q.get("ch") ?? "")}&parent=${location.hostname}&autoplay=true`;
     }

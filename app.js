@@ -63,7 +63,8 @@ function loadSlots() {
 function isValidSlot(s) {
   return s && typeof s.id === "string"
     && ((s.kind === "youtube" && typeof s.videoId === "string" && /^[\w-]{11}$/.test(s.videoId))
-      || (s.kind === "twitch" && typeof s.channel === "string" && /^[A-Za-z0-9_]{3,25}$/.test(s.channel)));
+      || (s.kind === "twitch" && ((typeof s.channel === "string" && /^[A-Za-z0-9_]{3,25}$/.test(s.channel))
+        || (typeof s.video === "string" && /^\d{5,15}$/.test(s.video)))));
 }
 
 function normalizeSlot(s) {
@@ -73,6 +74,7 @@ function normalizeSlot(s) {
     kind: s.kind,
     videoId: s.videoId,
     channel: s.channel,
+    video: s.video,
     syncStartTs: Number.isFinite(s.syncStartTs) ? s.syncStartTs : undefined,
     audio: {
       volume: Number.isFinite(vol) ? Math.min(100, Math.max(0, Math.round(vol))) : 100,
@@ -87,9 +89,8 @@ function saveSlots() {
 }
 
 function slotLabel(slot) {
-  return slot.kind === "youtube"
-    ? `YouTube · ${slot.videoId.slice(0, 8)}`
-    : `Twitch · ${slot.channel}`;
+  if (slot.kind === "youtube") return `YouTube · ${slot.videoId.slice(0, 8)}`;
+  return slot.video ? `Twitch VOD · ${slot.video}` : `Twitch · ${slot.channel}`;
 }
 
 // ── URL パース ───────────────────────────────
@@ -101,7 +102,7 @@ const YT_URL_RES = [
 ];
 const TW_URL_RE = /twitch\.tv\/([A-Za-z0-9_]{3,25})/;
 
-// 返り値: {kind:"youtube", videoId} | {kind:"twitch", channel} | null
+// 返り値: {kind:"youtube", videoId} | {kind:"twitch", channel または video} | null
 function parseSource(text) {
   const s = String(text ?? "").trim();
   if (!s) return null;
@@ -109,6 +110,9 @@ function parseSource(text) {
     const m = s.match(re);
     if (m) return { kind: "youtube", videoId: m[1] };
   }
+  // Twitch VOD(twitch.tv/videos/12345678)。先に channel より優先
+  const vod = s.match(/twitch\.tv\/videos\/(\d{5,15})/);
+  if (vod) return { kind: "twitch", video: vod[1], channel: null };
   const tw = s.match(TW_URL_RE);
   if (tw) return { kind: "twitch", channel: tw[1].toLowerCase() };
   if (YT_ID_RE.test(s)) return { kind: "youtube", videoId: s };
@@ -122,8 +126,9 @@ function buildEmbedUrl(slot) {
     // enablejsapi+origin は postMessage 音量制御の前提
     return `https://www.youtube-nocookie.com/embed/${slot.videoId}?autoplay=1&mute=1&rel=0&enablejsapi=1&origin=${location.origin}`;
   }
-  // Twitch は parent=ホスト名 が必須。file:// では動かない
-  return `https://player.twitch.tv/?channel=${slot.channel}&parent=${location.hostname}&autoplay=true&muted=true`;
+  // VOD は video= を、チャンネルは channel= を使う。parent は必須
+  const target = slot.video ? `video=${slot.video}` : `channel=${slot.channel}`;
+  return `https://player.twitch.tv/?${target}&parent=${location.hostname}&autoplay=true&muted=true`;
 }
 
 // ── 音声ミキサー ─────────────────────────────
@@ -370,7 +375,8 @@ function renderSlot(slot) {
   const volInput = root.querySelector(".slot-vol");
   const listenBtn = root.querySelector(".slot-listen");
   const chatBtn = root.querySelector(".slot-chat");
-  if (desktop && slot.kind) chatBtn.hidden = false; // Twitch/YouTube 両対応
+  // Twitch チャンネル窓のみ(YouTube=live_chat、Twitch VOD にはコメントない)
+  if (desktop && slot.kind === "twitch" && !slot.video) chatBtn.hidden = false;
 
   const showPlayer = () => {
     slot._edit = false;
@@ -412,9 +418,10 @@ function renderSlot(slot) {
   });
 
   // コメントパネル: 動画の右側 30% をコメント領域として空ける。
-  // Twitch=IRC パネル、YouTube=本家 live_chat ポップアップをビューで読む
+  // Twitch=IRC パネル、YouTube=本家 live_chat ポップアップをビューで読む。
+  // Twitch VOD にはコメントがないため 💬 自体を出さない
   chatBtn?.addEventListener("click", async () => {
-    if (!desktop || !slot.kind) return;
+    if (!desktop || !slot.kind || (slot.kind === "twitch" && slot.video)) return;
     const on = !slot.chatOpen;
     slot.chatOpen = on;
     chatBtn.classList.toggle("chat-open", on);
@@ -658,6 +665,9 @@ function initSyncPanel() {
     }
   }
 
+  // 待機再生のタイマー(再アライン時に前の予定をcancelする)
+  let syncTimers = [];
+
   function align(resync = false) {
     let target = resync
       ? syncTarget + (Date.now() / 1000 - syncAlignAt)
@@ -665,14 +675,41 @@ function initSyncPanel() {
     if (!Number.isFinite(target)) { toast("時刻を指定してください"); return; }
     syncTarget = target;
     syncAlignAt = Date.now() / 1000;
+    for (const t of syncTimers) clearTimeout(t);
+    syncTimers = [];
+    const now = Date.now() / 1000;
+    let started = 0, waiting = 0;
     for (const s of ytSlots()) {
       if (!s.syncStartTs) continue;
       const offset = target - s.syncStartTs;
-      if (offset < 0) continue; // 配信開始前の時刻は飛ばす
-      playerCommand(s, "seekTo", [offset, true]);
-      playerCommand(s, "playVideo", []);
+      // 実時刻がまだ目標に届いていない場合は目標時刻まで待ってから開始
+      const untilTarget = Math.max(0, target - now);
+      const schedule = (delaySec, fn) => {
+        syncTimers.push(setTimeout(() => {
+          // 待機中に窓が閉じられていたら無視
+          if (!slots.includes(s)) return;
+          fn();
+        }, delaySec * 1000));
+      };
+      if (offset < 0) {
+        // 指定時刻がこの配信の開始より前: 配信開始時刻が来たら第1秒から再生
+        waiting++;
+        schedule(untilTarget + -offset, () => {
+          playerCommand(s, "seekTo", [0, true]);
+          playerCommand(s, "playVideo", []);
+        });
+      } else {
+        started++;
+        schedule(untilTarget, () => {
+          playerCommand(s, "seekTo", [offset, true]);
+          playerCommand(s, "playVideo", []);
+        });
+      }
     }
-    toast("実時刻 " + new Date(target * 1000).toLocaleTimeString("ja-JP") + " に揃えました");
+    const targetStr = new Date(target * 1000).toLocaleTimeString("ja-JP");
+    toast(waiting
+      ? `${targetStr} に揃えました(開始前の窓 ${waiting} 本は順次自動再生)`
+      : `${targetStr} に揃えました`);
   }
 
   document.getElementById("sync-btn").addEventListener("click", () => {
@@ -745,11 +782,12 @@ let viewsHidden = false;
 
 function pushLayout() {
   if (!desktop) return;
-  // scroll/resize で連続発火するためスロットルする
+  // scroll/resize で連続発火するためスロットルする。
+  // モーダル中もビューは「隠す」だけで壊さない(壊すと再生リセット+無音になる)
   clearTimeout(pushLayout._t);
   pushLayout._t = setTimeout(() => {
-    const items = viewsHidden ? [] : pushLayoutData();
-    window.multiview.setSlots(items).catch(e => console.error("multiview: setSlots failed", e));
+    window.multiview.setSlots({ hidden: viewsHidden, slots: pushLayoutData() })
+      .catch(e => console.error("multiview: setSlots failed", e));
   }, 100);
 }
 

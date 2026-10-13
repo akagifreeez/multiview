@@ -53,25 +53,30 @@ class TwitchChatHub {
         setTimeout(() => { if (this.handlers.has(ch) && !this.socks.has(ch)) this.connect(ch); }, 10_000);
       }
     });
-    let buf = "";
-    sock.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      const lines = buf.split("\r\n");
-      buf = lines.pop();
-      for (const line of lines) {
-        if (line.startsWith("PING")) { sock.write("PONG :tmi.twitch.tv\r\n"); continue; }
-        if (!line.includes("PRIVMSG")) continue;
-        // 例: @badge-info=…;display-name=名前;… :user!user@user.tmi.twitch.tv PRIVMSG #channel :本文
-        const name = line.match(/display-name=([^;]*)/)?.[1]
-          ?? line.match(/:([^!]+)!/)?.[1]
-          ?? "?";
-        const msg = line.match(/PRIVMSG #[^\s]+ :(.*)$/)?.[1];
-        if (!msg) continue;
-        // アクション(/me)の制御コードを落とす
-        const text = msg.replace(/^\u0001ACTION (.*)\u0001$/, "$1");
-        this.handlers.get(ch)?.({ user: name, text });
-      }
-    });
+      let buf = "";
+      sock.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const lines = buf.split("\r\n");
+        buf = lines.pop();
+        for (const line of lines) {
+          if (line.startsWith("PING")) { sock.write("PONG :tmi.twitch.tv\r\n"); continue; }
+          if (!line.includes("PRIVMSG")) continue;
+          // 例: @badge-info=…;display-name=名前;… :user!user@user.tmi.twitch.tv PRIVMSG #channel :本文
+          const name = line.match(/display-name=([^;]*)/)?.[1]
+            ?? line.match(/:([^!]+)!/)?.[1]
+            ?? "?";
+          const msg = line.match(/PRIVMSG #[^\s]+ :(.*)$/)?.[1];
+          if (!msg) continue;
+          // アクション(/me)の制御コードを落とす
+          const text = msg.replace(/^\u0001ACTION (.*)\u0001$/, "$1");
+          // ハンドラ内の例外でメインプロセスごと落ちないように隔離する
+          try {
+            this.handlers.get(ch)?.({ user: name, text });
+          } catch (e) {
+            console.error("multiview: irc handler failed:", e?.message ?? e);
+          }
+        }
+      });
     this.socks.set(ch, sock);
   }
 }

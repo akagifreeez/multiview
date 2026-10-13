@@ -496,6 +496,7 @@ ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {
       },
     });
     view.setBackgroundColor("#1e1e20");
+    view.mvChannel = payload?.kind === "twitch" ? payload?.channel ?? null : null; // 接続解除用に保持
     m.chatViews ??= new Map();
     m.chatViews.set(slotId, view);
     win.contentView.addChildView(view);
@@ -511,22 +512,29 @@ ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {
         view.webContents.send("chat:system", `${channel} のコメントを表示中`);
       });
       chatHub.subscribe(channel, (c) => {
-        if (!view.webContents.isDestroyed()) view.webContents.send("chat:comment", c);
+        try {
+          if (!view.webContents?.isDestroyed()) view.webContents.send("chat:comment", c);
+        } catch { /* 破棄済みビューへの送信は無視 */ }
       });
     }
   }
   return { ok: true };
 });
 
+// チャットビューの後片付け(IRC 購読解除+ビュー破棄)。unsubscribe/remove で共用
+function disposeChatView(m, win, slotId) {
+  const view = m.chatViews?.get(slotId);
+  if (!view) return false;
+  if (view.mvChannel) chatHub.unsubscribe(view.mvChannel);
+  win.contentView.removeChildView(view);
+  m.chatViews.delete(slotId);
+  try { view.webContents.close(); } catch { }
+  return true;
+}
+
 ipcMain.handle("mv:chat:unsubscribe", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  const m = managerFor(win);
-  const view = m.chatViews?.get(slotId);
-  if (view) {
-    win.contentView.removeChildView(view);
-    m.chatViews.delete(slotId);
-    view.webContents.close();
-  }
+  disposeChatView(managerFor(win), win, slotId);
   return { ok: true };
 });
 
@@ -540,13 +548,7 @@ ipcMain.handle("mv:chat:set-bounds", (event, slotId, rect) => {
 
 ipcMain.handle("mv:chat:remove-slot", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
-  const m = managerFor(win);
-  const view = m.chatViews?.get(slotId);
-  if (view) {
-    win.contentView.removeChildView(view);
-    m.chatViews.delete(slotId);
-    view.webContents.close();
-  }
+  disposeChatView(managerFor(win), win, slotId);
   return { ok: true };
 });
 

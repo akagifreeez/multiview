@@ -236,11 +236,20 @@ function syncOutputs() {
   }
 }
 
-// 声強調の ON/OFF。聞いている窓の出力を組み替えて即反映する
+// 声強調の ON/OFF。聞いている窓の配線を作り直して即反映する
+// (syncOutputs は「未接続→接続」の瞬間しか EQ を組まないため、ここで一度全て外す)
 function setVoiceBoost(on) {
   voiceBoost = on;
   localStorage.setItem(LS_VOICE, on ? "on" : "off");
   voiceBtn.setAttribute("aria-pressed", String(on));
+  for (const [, m] of tracker.meters) {
+    try { m.src?.disconnect(); } catch { }
+    try { m.hpf?.disconnect(); } catch { }
+    try { m.presence?.disconnect(); } catch { }
+    try { m.lpf?.disconnect(); } catch { }
+    try { m.gain?.disconnect(); } catch { }
+    m.outputConnected = false;
+  }
   syncOutputs();
 }
 

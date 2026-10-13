@@ -305,6 +305,7 @@ function syncViews(event, payload) {
   const m = managerFor(win);
   const list = Array.isArray(payload?.list) ? payload.list : [];
   const hidden = !!payload?.hidden;
+  if (argv.includes("--probe")) console.log(`multiview: syncViews called hidden=${hidden} items=${list.length}`);
   m.lastList = list;
   const keep = new Set(list.map(item => item.id));
   try {
@@ -679,7 +680,10 @@ async function setSlotsExternal(slots) {
             const listLen = (await window.multiview.watchList()).list.length;
             const adProbe = await fetch("https://securepubads.g.doubleclick.net/multiview-probe", { mode: "no-cors" }).then(() => "ad-NOT-blocked").catch(() => "ad-blocked");
             const slots = document.querySelectorAll("iframe.slot-iframe").length;
-            return \`\${bridge} watch-list=\${listLen} \${adProbe} blocked=\${window.multiviewBlocked ?? "?"} slots=\${slots}\`;
+            const raw = localStorage.getItem("multiview.default.slots.v2");
+            const domSlots = document.querySelectorAll(".slot").length;
+            const stages = [...document.querySelectorAll(".slot-stage")].map(s => Math.round(s.getBoundingClientRect().width));
+            return \`\${bridge} watch-list=\${listLen} \${adProbe} slots=\${slots} domSlots=\${domSlots} stageW=\${stages.join(",")} raw=\${raw}\`;
           })()`);
           console.log("probe:", probe.replace("blocked=?", `blocked=${blockedCount}`));
         } catch (e) {

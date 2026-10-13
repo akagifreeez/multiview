@@ -786,7 +786,7 @@ function pushLayout() {
   // モーダル中もビューは「隠す」だけで壊さない(壊すと再生リセット+無音になる)
   clearTimeout(pushLayout._t);
   pushLayout._t = setTimeout(() => {
-    window.multiview.setSlots({ hidden: viewsHidden, slots: pushLayoutData() })
+    window.multiview.setSlots({ hidden: viewsHidden, list: pushLayoutData() })
       .catch(e => console.error("multiview: setSlots failed", e));
   }, 100);
 }

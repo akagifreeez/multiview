@@ -390,6 +390,70 @@ function renderSlot(slot) {
   const chatBtn = root.querySelector(".slot-chat");
   // Twitch チャンネル窓のみ(YouTube=live_chat、Twitch VOD にはコメントない)
   if (desktop && slot.kind === "twitch" && !slot.video) chatBtn.hidden = false;
+  const moveBtn = root.querySelector(".slot-move");
+  if (desktop) moveBtn.hidden = false;
+
+  // 別ウィンドウへの移動メニュー(デスクトップ版のみ)
+  moveBtn?.addEventListener("click", () => {
+    if (!desktop) return;
+    // 既存のメニューが開いていたら閉じる(トグル)
+    const existing = document.getElementById("move-menu");
+    if (existing) { existing.remove(); return; }
+    const menu = document.createElement("div");
+    menu.id = "move-menu";
+    menu.className = "login-menu move-menu";
+    // 移動先候補: localStorage 上に構成を持つ他プロファイル + 新ウィンドウ
+    const profiles = new Set();
+    for (let i = 0; i < localStorage.length; i++) {
+      const m = localStorage.key(i)?.match(/^multiview\.([\w-]+)\.slots\.v2$/);
+      if (m && m[1] !== PROFILE) profiles.add(m[1]);
+    }
+    const mkItem = (label, fn) => {
+      const b = document.createElement("button");
+      b.className = "btn btn-secondary";
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      menu.append(b);
+    };
+    for (const p of profiles) {
+      mkItem(p === "default" ? "既定のウィンドウ" : `ウィンドウ ${p}`, () => moveSlotTo(slot, p, root));
+    }
+    mkItem("新しいウィンドウへ", async () => {
+      menu.remove();
+      const { profile } = await window.multiview.newWindow();
+      await new Promise(r => setTimeout(r, 600)); // 新窓の初回読み込み後に反映させる
+      appendSlotToProfile(slot, profile);
+      window.multiview.reloadProfile(profile);
+      removeFromWindow(slot, root);
+      toast(`新しいウィンドウ(${profile})へ移動しました`);
+    });
+    loginBtn.after(menu);
+    setTimeout(() => menu.remove(), 8000);
+  });
+
+  function moveSlotTo(slot, targetProfile, root) {
+    document.getElementById("move-menu")?.remove();
+    appendSlotToProfile(slot, targetProfile);
+    removeFromWindow(slot, root);
+    toast(`${targetProfile === "default" ? "既定" : targetProfile} ウィンドウへ移動しました`);
+  }
+
+  function appendSlotToProfile(slot, targetProfile) {
+    // 移動先の localStorage(同一オリジンなので全ウィンドウ共通)に追加
+    const key = `multiview.${targetProfile}.slots.v2`;
+    const arr = JSON.parse(localStorage.getItem(key) ?? "[]");
+    arr.push({ ...normalizeSlot(slot), id: crypto.randomUUID(), audio: { volume: slot.audio?.volume ?? 100, listen: false } });
+    localStorage.setItem(key, JSON.stringify(arr));
+  }
+
+  function removeFromWindow(slot, root) {
+    if (desktop) window.multiview.chatRemoveSlot(slot.id); // コメントパネルも掃除
+    slots = slots.filter(s => s.id !== slot.id);
+    saveSlots();
+    root.remove();
+    emptyHint.hidden = slots.length > 0;
+    pushLayout();
+  }
 
   const showPlayer = () => {
     slot._edit = false;

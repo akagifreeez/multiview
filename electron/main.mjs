@@ -552,6 +552,13 @@ ipcMain.handle("mv:chat:remove-slot", (event, slotId) => {
   return { ok: true };
 });
 
+// 指定プロファイルのウィンドウを再読み込み(窓の移動先での反映用)
+ipcMain.handle("mv:reload-profile", (_e, profile) => {
+  const win = wins.get(String(profile));
+  if (win) win.webContents.reload();
+  return { ok: true };
+});
+
 // ログイン窓: YouTube/Twitch をブラウザとして開き、ログイン Cookie を
 // session.defaultSession(ビューと共有)に保存する。embed からのログイン導線は
 // 存在しないため、この窓で一度ログインしてもらう

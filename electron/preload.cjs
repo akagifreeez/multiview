@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld("multiview", {
   onViewChanged: (cb) => ipcRenderer.on("mv:views-changed", () => cb()),
   // ログイン窓(YouTube/Twitch にブラウザとしてログインし、Cookie をアプリに保存する)
   openLogin: (service) => ipcRenderer.invoke("mv:open-login", service),
+  // 指定プロファイルのウィンドウを再読み込み(窓の移動先の反映用)
+  reloadProfile: (profile) => ipcRenderer.invoke("mv:reload-profile", profile),
   // コメントパネル(💬で開閉・Twitch=IRC、YouTube=live_chat ポップアップ)
   chatSubscribe: (slotId, payload) => ipcRenderer.invoke("mv:chat:subscribe", slotId, payload),
   chatUnsubscribe: (slotId) => ipcRenderer.invoke("mv:chat:unsubscribe", slotId),

@@ -179,6 +179,10 @@
     for (const item of cache.items) {
       const prev = lastLive.get(item.id);
       lastLive.set(item.id, item.live);
+      // 初回観測は記録のみ。窓を開いた瞬間や ⇥移動直後のリロードでは既にライブの
+      // 配信まで「開始検知」として全部自動オープンしてしまう(窓2を開くと監視対象が
+      // 全部開く問題)。ライブ開始の検知は実際の遷移(false→true)だけにする
+      if (prev === undefined) continue;
       if (item.live !== true || prev === true) continue;
       if (!isValid(item)) continue;
       if (alreadyOpen(item)) continue;

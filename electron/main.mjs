@@ -465,6 +465,12 @@ function raiseViewById(win, m, slotId) {
 
 // スロットの配置(メインページから送られる矩形+ソース)でビューを同期する
 ipcMain.handle("mv:set-slots", (event, list) => syncViews(event, list));
+// 同期版: ドラッグ中の追従遅れ(1フレーム)を無くすため renderer をブロックして
+// setBounds を入力フレーム内に済ませる
+ipcMain.on("mv:set-slots-sync", (event, payload) => {
+  event.returnValue = true;
+  syncViews(event, payload);
+});
 // 指定スロットのビューを前面へ(UI バーのドラッグ開始時など)
 ipcMain.handle("mv:raise-view", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -810,6 +816,27 @@ async function setSlotsExternal(slots) {
           console.log(`probe-free: during drag hide flags=${JSON.stringify(midList)} (掴んだprobe-aだけfalseが期待)`);
           const afterList = managerFor(win).lastList.map(i => ({ id: i.id, hide: !!i.hide }));
           console.log(`probe-free: after drag hide flags=${JSON.stringify(afterList)} (全てfalseが期待)`);
+          // 画面端スナップ: 左端までドラッグ→プレビュー出現→ドロップで半分幅に吸い付く
+          const snap = await win.webContents.executeJavaScript(`(async () => {
+            const rootEl = document.querySelector('.slot[data-id="probe-a"]');
+            const bar = rootEl.querySelector(".slot-bar");
+            const mk = (t, x, y) => new PointerEvent(t, { pointerId: 9, clientX: x, clientY: y, bubbles: true, button: 0 });
+            bar.dispatchEvent(mk("pointerdown", 300, 300));
+            await new Promise(r => setTimeout(r, 80));
+            rootEl.dispatchEvent(mk("pointermove", 200, 320));
+            await new Promise(r => setTimeout(r, 80));
+            rootEl.dispatchEvent(mk("pointermove", 4, 340));
+            await new Promise(r => setTimeout(r, 80));
+            const previewShown = !!document.getElementById("snap-preview");
+            rootEl.dispatchEvent(mk("pointerup", 4, 340));
+            await new Promise(r => setTimeout(r, 150));
+            return JSON.stringify({
+              previewShown,
+              previewGone: !document.getElementById("snap-preview"),
+              rect: JSON.parse(localStorage.getItem("multiview.probefree.slots.v2"))[0].rect,
+            });
+          })()`);
+          console.log("probe-free: snap(left):", snap, "(previewShown=true・rect.x≈16・rect.w≈半幅が期待)");
           // 動画クリック=前面化: probe-b のビュー内で mousedown を流す
           const viewB = managerFor(win).views.get("probe-b");
           await viewB?.webContents.executeJavaScript(`window.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))`).catch(() => { });

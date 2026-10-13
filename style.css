@@ -260,6 +260,17 @@ html.desktop body.arranging .slot:not(.arranging-slot) .slot-stage::after {
 .grid.free .slot-grip { display: grid; }
 .slot-grip svg { width: 12px; height: 12px; }
 
+/* 画面端スナップのドロップ先プレビュー。ドラッグ中は他窓のビューが隠れているので
+   この半透明の枠が見える。掴んだ窓より手前に来るが半透明なので実用上問題ない */
+#snap-preview {
+  position: fixed;
+  z-index: 40;
+  border-radius: var(--radius-container);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: none;
+}
+
 /* ── スロット(上端バー+視聴領域)──────────────── */
 
 .slot {

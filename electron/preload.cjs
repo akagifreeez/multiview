@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld("multiview", {
   newWindow: () => ipcRenderer.invoke("mv:new-window"),
   // スロット矩形+ソースを送ってビュー(プレイヤー)を同期する
   setSlots: (list) => ipcRenderer.invoke("mv:set-slots", list),
+  // 同期版(ドラッグ中の追従を same フレームに乗せる用。高頻度呼び出しはドラッグ中だけ)
+  setSlotsSync: (payload) => ipcRenderer.sendSync("mv:set-slots-sync", payload),
   // 指定スロットのビューを前面へ(自由配置で重なった窓の視認用)
   raiseView: (slotId) => ipcRenderer.invoke("mv:raise-view", slotId),
   // 動画クリック等で main 側が窓を前面化したことを受ける(HTML 側の重なりも揃える)

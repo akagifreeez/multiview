@@ -898,6 +898,19 @@ function pushLayout() {
   });
 }
 
+// ドラッグ専用の同期送信。rAF 合流+非同期 IPC だとビューの追従が 1 フレーム
+// 遅れて「動画が間をおいてついてくる」ように見えるため、ドラッグ中は入力処理内で
+// setBounds を済ませ same フレームに反映させる。Chromium が pointermove を
+// フレーム単位に合流するため送信は高々毎フレーム 1 回
+function pushLayoutSync() {
+  if (!desktop) return;
+  try {
+    window.multiview.setSlotsSync({ hidden: viewsHidden, list: pushLayoutData() });
+  } catch (e) {
+    console.error("multiview: setSlotsSync failed", e);
+  }
+}
+
 // モーダル(監視パネル)を出している間はビューを隠す。閉じたら戻す
 // (watch.js からは window.multiviewSetViews 経由で呼ばれる)
 window.multiviewSetViews = setViewsHidden;
@@ -992,16 +1005,67 @@ function setFreeMode(on, initial = false) {
 
 freeBtn.addEventListener("click", () => setFreeMode(!freeMode));
 
+// ── 画面端スナップ(Windows の Aero スナップ相当)──
+// ドラッグ中にカーソルをアプリ窓の左右端に寄せると半分幅、上端に寄せると全幅の
+// プレビューを出す。そのままドロップするとその矩形に吸い付く(配置も保存される)
+const SNAP_EDGE = 12;
+
+function toolbarBottomPx() {
+  return document.querySelector(".toolbar")?.getBoundingClientRect().bottom ?? 52;
+}
+
+// スナップ先の矩形(viewport 座標=プレビュー表示用)
+function snapViewportRect(zone) {
+  const y0 = toolbarBottomPx() + 8;
+  const h = window.innerHeight - 16 - y0;
+  const w = window.innerWidth - 32;
+  const halfW = Math.round((w - 12) / 2);
+  if (zone === "left") return { x: 16, y: y0, width: halfW, height: Math.round(h) };
+  if (zone === "right") return { x: 16 + halfW + 12, y: y0, width: halfW, height: Math.round(h) };
+  return { x: 16, y: y0, width: Math.round(w), height: Math.round(h) }; // top=全幅
+}
+
+function snapZoneFor(cx, cy) {
+  if (cx <= SNAP_EDGE) return "left";
+  if (cx >= window.innerWidth - SNAP_EDGE) return "right";
+  if (cy <= toolbarBottomPx() + SNAP_EDGE) return "top";
+  return null;
+}
+
+function showSnapPreview(zone) {
+  let el = document.getElementById("snap-preview");
+  if (!zone) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "snap-preview";
+    document.body.append(el);
+  }
+  const r = snapViewportRect(zone);
+  el.style.left = `${r.x}px`;
+  el.style.top = `${r.y}px`;
+  el.style.width = `${r.width}px`;
+  el.style.height = `${r.height}px`;
+}
+
+// スナップ確定: viewport 座標からキャンバス座標(slot.rect)へ変換する
+function applySnap(slot, zone) {
+  const gr = grid.getBoundingClientRect();
+  const r = snapViewportRect(zone);
+  slot.rect = { x: Math.round(r.x - gr.left), y: Math.round(r.y - gr.top), w: r.width, h: r.height };
+}
+
 // 移動(バー)/リサイズ(グリップ)の共通ドラッグ処理。
 // デスクトップでは掴んだ窓に _arranging を付けて他のビューだけ一時非表示にする
 // (=掴んだ窓の動画は生きたまま動く。全てを隠すと Windows らしさが消えるため)。
 // 掴んだ窓のビューは HTML より前面のネイティブ層なので、カーソルが自分の動画に
-// 滑り落ちた瞬間だけイベントを吸われる(次にバーに戻れば再開する)
+// 滑り落ちた瞬間だけイベントを吸われる(次にバーに戻れば再開する)。
+// 移動中は画面端スナップを判定し、ドロップで吸い付く
 function startArrangeDrag(slot, root, e, resize) {
   const startX = e.clientX;
   const startY = e.clientY;
   const r0 = { ...slot.rect };
   const pid = e.pointerId;
+  let zone = null;
   try { root.setPointerCapture(pid); } catch { /* 既に解放済み */ }
   root.classList.add("arranging-slot");
   root.style.zIndex = String(++arrangeZ);
@@ -1009,7 +1073,7 @@ function startArrangeDrag(slot, root, e, resize) {
   if (desktop) {
     window.multiview.raiseView?.(slot.id);
     slot._arranging = true;
-    pushLayout();
+    pushLayoutSync();
   }
   const move = (ev) => {
     if (ev.pointerId !== pid) return;
@@ -1024,7 +1088,11 @@ function startArrangeDrag(slot, root, e, resize) {
     }
     applyFreeRect(root, slot);
     updateFreeCanvasHeight();
-    pushLayout(); // ビューの再配置は rAF 合流で毎フレーム追従する
+    if (!resize) {
+      zone = snapZoneFor(ev.clientX, ev.clientY);
+      showSnapPreview(zone);
+    }
+    pushLayoutSync(); // 同期送信: ビューの再配置が同じフレームに乗る(追従の間なし)
   };
   const up = (ev) => {
     if (ev.pointerId !== pid) return;
@@ -1033,10 +1101,15 @@ function startArrangeDrag(slot, root, e, resize) {
     root.removeEventListener("pointercancel", up);
     root.classList.remove("arranging-slot");
     document.body.classList.remove("arranging");
+    showSnapPreview(null);
+    if (zone) {
+      applySnap(slot, zone);
+      applyFreeRect(root, slot);
+      updateFreeCanvasHeight();
+    }
     delete slot._arranging;
-    if (desktop) pushLayout(); // 他の窓のビューを戻す
     saveSlots();
-    pushLayout();
+    if (desktop) pushLayoutSync(); // 他の窓のビューを戻す(スナップがあれば同フレームで反映)
   };
   root.addEventListener("pointermove", move);
   root.addEventListener("pointerup", up);

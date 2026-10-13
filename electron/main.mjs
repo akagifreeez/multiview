@@ -606,6 +606,15 @@ ipcMain.handle("mv:reload-profile", (_e, profile) => {
   if (win) win.webContents.reload();
   return { ok: true };
 });
+// 開いているウィンドウのプロファイル一覧(⇥移動メニューの候補絞り込み用・自分は除く)
+ipcMain.handle("mv:open-profiles", (event) => {
+  const cur = BrowserWindow.fromWebContents(event.sender);
+  const out = [];
+  for (const [profile, w] of wins) {
+    if (w !== cur && !w.isDestroyed()) out.push(profile);
+  }
+  return out;
+});
 
 // ログイン窓: YouTube/Twitch をブラウザとして開き、ログイン Cookie を
 // session.defaultSession(ビューと共有)に保存する。embed からのログイン導線は
@@ -905,6 +914,21 @@ async function setSlotsExternal(slots) {
           })()`);
           console.log(`probe-free: window2(p=${prof}) views=${w2m.views.size} drag+snap:`, w2,
             "(views=1・left=16・w≈半幅が期待)");
+          // ── ⇥移動(moveSlotTo と同じ手順: 移動先キーへ書き込み→reloadProfile)──
+          // 既に開いている窓への移動で即反映されること+画面外矩形の丸めも確認
+          await win.webContents.executeJavaScript(`(async () => {
+            localStorage.setItem("multiview.${prof}.slots.v2", JSON.stringify([
+              { id: "probe-moved", kind: "youtube", videoId: "jNQXAC9IVRw", audio: { volume: 100, listen: false }, rect: { x: 3000, y: 100, w: 500, h: 316 } },
+            ]));
+            await window.multiview.reloadProfile("${prof}");
+            return true;
+          })()`);
+          await new Promise(r => setTimeout(r, 4500));
+          const moved = await win2.webContents.executeJavaScript(`(() => {
+            const el = document.querySelector('.slot[data-id="probe-moved"]');
+            return JSON.stringify({ found: !!el, left: el?.style.left ?? null, w: el?.style.width ?? null });
+          })()`);
+          console.log(`probe-free: move→window2: ${moved} views=${managerFor(win2).views.size} (found=true・left≈748px[丸め]・views=1 が期待)`);
           await win2.webContents.executeJavaScript(`(() => {
             localStorage.removeItem("multiview.${prof}.slots.v2");
             localStorage.removeItem("multiview.${prof}.freelayout");

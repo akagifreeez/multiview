@@ -400,7 +400,7 @@ function renderSlot(slot) {
   if (desktop) moveBtn.hidden = false;
 
   // 別ウィンドウへの移動メニュー(デスクトップ版のみ)
-  moveBtn?.addEventListener("click", () => {
+  moveBtn?.addEventListener("click", async () => {
     if (!desktop) return;
     // 既存のメニューが開いていたら閉じる(トグル)
     const existing = document.getElementById("move-menu");
@@ -408,11 +408,15 @@ function renderSlot(slot) {
     const menu = document.createElement("div");
     menu.id = "move-menu";
     menu.className = "login-menu move-menu";
-    // 移動先候補: localStorage 上に構成を持つ他プロファイル + 新ウィンドウ
+    // 移動先候補: 開いている他ウィンドウのプロファイル(+新しいウィンドウ)。
+    // 閉じた窓の残り香(profile キーだけ残存)を選ぶと窓がどこにも現れないので
+    // 開いている窓だけに絞る
+    let openSet = null;
+    try { openSet = new Set(await window.multiview.openProfiles()); } catch { }
     const profiles = new Set();
     for (let i = 0; i < localStorage.length; i++) {
       const m = localStorage.key(i)?.match(/^multiview\.([\w-]+)\.slots\.v2$/);
-      if (m && m[1] !== PROFILE) profiles.add(m[1]);
+      if (m && m[1] !== PROFILE && (openSet === null || openSet.has(m[1]))) profiles.add(m[1]);
     }
     const mkItem = (label, fn) => {
       const b = document.createElement("button");
@@ -440,6 +444,9 @@ function renderSlot(slot) {
   function moveSlotTo(slot, targetProfile, root) {
     document.getElementById("move-menu")?.remove();
     appendSlotToProfile(slot, targetProfile);
+    // 開いている移動先へは再読み込みで即反映させる(これが無いと
+    // localStorage に書くだけで画面には現れない)
+    window.multiview.reloadProfile(targetProfile);
     removeFromWindow(slot, root);
     toast(`${targetProfile === "default" ? "既定" : targetProfile} ウィンドウへ移動しました`);
   }

@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld("multiview", {
   openLogin: (service) => ipcRenderer.invoke("mv:open-login", service),
   // 指定プロファイルのウィンドウを再読み込み(窓の移動先の反映用)
   reloadProfile: (profile) => ipcRenderer.invoke("mv:reload-profile", profile),
+  // 開いているウィンドウのプロファイル一覧(⇥移動の候補絞り込み用)
+  openProfiles: () => ipcRenderer.invoke("mv:open-profiles"),
   // コメントパネル(💬で開閉・Twitch=IRC、YouTube=live_chat ポップアップ)
   chatSubscribe: (slotId, payload) => ipcRenderer.invoke("mv:chat:subscribe", slotId, payload),
   chatUnsubscribe: (slotId) => ipcRenderer.invoke("mv:chat:unsubscribe", slotId),

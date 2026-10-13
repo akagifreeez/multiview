@@ -54,7 +54,10 @@ function loadSlots() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_SLOTS) ?? "[]");
     if (!Array.isArray(raw)) return [];
-    return raw.filter(isValidSlot).map(normalizeSlot);
+    // 起動時は必ず無音で開始(前回の ON がそのまま復元されると、準備が整うまで
+    // 「ボタンは ON なのに無音」の幽霊状態になるため)。🔊を押せば確実に鳴る
+    return raw.filter(isValidSlot).map(normalizeSlot)
+      .map(s => { s.audio.listen = false; return s; });
   } catch {
     return [];
   }

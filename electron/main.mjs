@@ -868,6 +868,48 @@ async function setSlotsExternal(slots) {
           const raised = await win.webContents.executeJavaScript(
             `window.multiview.raiseView("probe-b").then(() => "raise-ok").catch(e => "raise-err:" + e.message)`);
           console.log("probe-free:", raised);
+          // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
+          const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);
+          await new Promise(r => setTimeout(r, 1200));
+          const win2 = wins.get(nw.profile);
+          win2?.setIgnoreMouseEvents(true);
+          const prof = nw.profile;
+          await win2.webContents.executeJavaScript(`(() => {
+            localStorage.setItem("multiview.${prof}.slots.v2", JSON.stringify([
+              { id: "probe-w2", kind: "youtube", videoId: "dQw4w9WgXcQ", audio: { volume: 100, listen: false }, rect: { x: 100, y: 100, w: 500, h: 316 } },
+            ]));
+            localStorage.setItem("multiview.${prof}.freelayout", "1");
+          })()`);
+          win2.webContents.reload();
+          await new Promise(r => setTimeout(r, 4500));
+          const w2m = managerFor(win2);
+          const w2 = await win2.webContents.executeJavaScript(`(async () => {
+            const rootEl = document.querySelector('.slot[data-id="probe-w2"]');
+            if (!rootEl) return JSON.stringify({ error: "slot-missing", freeMode: document.getElementById("grid").classList.contains("free") });
+            const bar = rootEl.querySelector(".slot-bar");
+            const mk = (t, x, y) => new PointerEvent(t, { pointerId: 12, clientX: x, clientY: y, bubbles: true, button: 0 });
+            bar.dispatchEvent(mk("pointerdown", 200, 200));
+            await new Promise(r => setTimeout(r, 80));
+            rootEl.dispatchEvent(mk("pointermove", 260, 240));
+            await new Promise(r => setTimeout(r, 80));
+            rootEl.dispatchEvent(mk("pointermove", 4, 260));
+            await new Promise(r => setTimeout(r, 80));
+            const previewShown = !!document.getElementById("snap-preview");
+            rootEl.dispatchEvent(mk("pointerup", 4, 260));
+            await new Promise(r => setTimeout(r, 150));
+            return JSON.stringify({
+              previewShown,
+              left: rootEl.style.left, top: rootEl.style.top, w: rootEl.style.width,
+              saved: JSON.parse(localStorage.getItem("multiview.${prof}.slots.v2"))[0].rect,
+            });
+          })()`);
+          console.log(`probe-free: window2(p=${prof}) views=${w2m.views.size} drag+snap:`, w2,
+            "(views=1・left=16・w≈半幅が期待)");
+          await win2.webContents.executeJavaScript(`(() => {
+            localStorage.removeItem("multiview.${prof}.slots.v2");
+            localStorage.removeItem("multiview.${prof}.freelayout");
+          })()`);
+          win2?.close();
           await win.webContents.executeJavaScript(`(() => {
             localStorage.removeItem("multiview.probefree.slots.v2");
             localStorage.removeItem("multiview.probefree.freelayout");

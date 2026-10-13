@@ -904,6 +904,8 @@ function pushLayout() {
 // フレーム単位に合流するため送信は高々毎フレーム 1 回
 function pushLayoutSync() {
   if (!desktop) return;
+  // プリロードが古い(Ctrl+R で renderer だけ新しくなった)場合に備える
+  if (!window.multiview.setSlotsSync) { pushLayout(); return; }
   try {
     window.multiview.setSlotsSync({ hidden: viewsHidden, list: pushLayoutData() });
   } catch (e) {
@@ -980,11 +982,18 @@ function setFreeMode(on, initial = false) {
   segmented.style.pointerEvents = on ? "none" : "";
   segmented.title = on ? "自由配置では使えません" : "";
   if (on) {
-    // 矩形を持たないスロット(グリッドモードで追加したもの)は現在位置を初期矩形に
-    // 変換する。.free クラスを付ける「前」に測る(適用後は絶対配置で崩れてしまう)
     const gr = grid.getBoundingClientRect();
+    const cw = grid.clientWidth || 1200;
     for (const s of slots) {
-      if (s.rect) continue;
+      if (s.rect) {
+        // 別サイズのウィンドウから移動(⇥)された矩形が画面外にはみ出さないよう丸める
+        if (s.rect.x > cw - 80) s.rect.x = Math.max(16, cw - s.rect.w - 16);
+        if (s.rect.x < 0) s.rect.x = 16;
+        if (s.rect.y < 0) s.rect.y = 16;
+        continue;
+      }
+      // 矩形を持たないスロット(グリッドモードで追加したもの)は現在位置を初期矩形に
+      // 変換する。.free クラスを付ける「前」に測る(適用後は絶対配置で崩れてしまう)
       const root = grid.querySelector(`.slot[data-id="${s.id}"]`);
       const r = root?.getBoundingClientRect();
       s.rect = r && r.width > 2

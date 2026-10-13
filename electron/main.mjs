@@ -877,6 +877,21 @@ async function setSlotsExternal(slots) {
           const raised = await win.webContents.executeJavaScript(
             `window.multiview.raiseView("probe-b").then(() => "raise-ok").catch(e => "raise-err:" + e.message)`);
           console.log("probe-free:", raised);
+          // ⇥移動メニュー: 表示中はビューが隠れる(HTML メニューが動画の下に沈む対策)
+          await win.webContents.executeJavaScript(`(async () => {
+            document.querySelector('.slot[data-id="probe-a"] .slot-move').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            await new Promise(r => setTimeout(r, 300));
+            return true;
+          })()`);
+          const visOpen = [...managerFor(win).views.values()].map(v => { try { return v.getVisible(); } catch { return "?"; } });
+          const menuInfo = await win.webContents.executeJavaScript(`(() => {
+            const candidates = [...document.querySelectorAll("#move-menu .btn")].map(b => b.textContent);
+            document.querySelector('.slot[data-id="probe-a"] .slot-move').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            return JSON.stringify(candidates);
+          })()`);
+          await new Promise(r => setTimeout(r, 300));
+          const visClosed = [...managerFor(win).views.values()].map(v => { try { return v.getVisible(); } catch { return "?"; } });
+          console.log(`probe-free: move-menu candidates=${menuInfo} visible(open)=${JSON.stringify(visOpen)} visible(closed)=${JSON.stringify(visClosed)} (open時false・closed時true が期待)`);
           // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
           const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);
           await new Promise(r => setTimeout(r, 1200));

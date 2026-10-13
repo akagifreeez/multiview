@@ -399,12 +399,12 @@ function renderSlot(slot) {
   const moveBtn = root.querySelector(".slot-move");
   if (desktop) moveBtn.hidden = false;
 
-  // 別ウィンドウへの移動メニュー(デスクトップ版のみ)
+  // 別ウィンドウへの移動メニュー(デスクトップ版のみ)。
+  // メニューは HTML なので開いている間ビューを隠す(放置すると動画の下に沈む)
   moveBtn?.addEventListener("click", async () => {
     if (!desktop) return;
     // 既存のメニューが開いていたら閉じる(トグル)
-    const existing = document.getElementById("move-menu");
-    if (existing) { existing.remove(); return; }
+    if (document.getElementById("move-menu")) { closeMoveMenu(); return; }
     const menu = document.createElement("div");
     menu.id = "move-menu";
     menu.className = "login-menu move-menu";
@@ -429,7 +429,7 @@ function renderSlot(slot) {
       mkItem(p === "default" ? "既定のウィンドウ" : `ウィンドウ ${p}`, () => moveSlotTo(slot, p, root));
     }
     mkItem("新しいウィンドウへ", async () => {
-      menu.remove();
+      closeMoveMenu();
       const { profile } = await window.multiview.newWindow();
       await new Promise(r => setTimeout(r, 600)); // 新窓の初回読み込み後に反映させる
       appendSlotToProfile(slot, profile);
@@ -437,12 +437,18 @@ function renderSlot(slot) {
       removeFromWindow(slot, root);
       toast(`新しいウィンドウ(${profile})へ移動しました`);
     });
+    beginMenuOverlay();
     loginBtn.after(menu);
-    setTimeout(() => menu.remove(), 8000);
+    setTimeout(closeMoveMenu, 8000);
   });
 
-  function moveSlotTo(slot, targetProfile, root) {
+  function closeMoveMenu() {
     document.getElementById("move-menu")?.remove();
+    endMenuOverlay();
+  }
+
+  function moveSlotTo(slot, targetProfile, root) {
+    closeMoveMenu();
     appendSlotToProfile(slot, targetProfile);
     // 開いている移動先へは再読み込みで即反映させる(これが無いと
     // localStorage に書くだけで画面には現れない)
@@ -924,6 +930,18 @@ function pushLayoutSync() {
 // (watch.js からは window.multiviewSetViews 経由で呼ばれる)
 window.multiviewSetViews = setViewsHidden;
 
+// HTML メニュー(移動/ログイン)もビューの下に沈むため、開いている間だけ
+// ビューを隠す(パネルと同じ方式)。カウンタで複数メニューの重なりを吸収する
+let menuOverlayCount = 0;
+function beginMenuOverlay() {
+  menuOverlayCount++;
+  setViewsHidden(true);
+}
+function endMenuOverlay() {
+  menuOverlayCount = Math.max(0, menuOverlayCount - 1);
+  if (menuOverlayCount === 0) setViewsHidden(false);
+}
+
 function setViewsHidden(hidden) {
   if (viewsHidden === hidden) return;
   viewsHidden = hidden;
@@ -1226,22 +1244,27 @@ voiceBtn.addEventListener("click", () => setVoiceBoost(!voiceBoost));
 // Cookie はアプリの session に保存され、ビュー(プレイヤー)に引き継がれる
 const loginBtn = document.getElementById("login-btn");
 loginBtn.addEventListener("click", async () => {
-  // 2 択の簡易メニュー(ボタンを 2 秒だけ表示する方式)
-  const existing = document.getElementById("login-menu");
-  if (existing) { existing.remove(); return; }
+  // 2 択の簡易メニュー(ボタンを 2 秒だけ表示する方式)。HTML メニューが
+  // 動画ビューの下に沈まないよう、開いている間はビューを隠す
+  const close = () => {
+    document.getElementById("login-menu")?.remove();
+    endMenuOverlay();
+  };
+  if (document.getElementById("login-menu")) { close(); return; }
   const menu = document.createElement("div");
   menu.id = "login-menu";
   menu.className = "login-menu";
   menu.innerHTML = `
     <button class="btn btn-secondary" data-svc="youtube">YouTube</button>
     <button class="btn btn-secondary" data-svc="twitch">Twitch</button>`;
+  beginMenuOverlay();
   loginBtn.after(menu);
   menu.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-svc]");
     if (btn) window.multiview.openLogin(btn.dataset.svc);
-    menu.remove();
+    close();
   });
-  setTimeout(() => menu.remove(), 6000);
+  setTimeout(close, 6000);
 });
 
 if (PROFILE !== "default") {

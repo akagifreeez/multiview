@@ -56,7 +56,7 @@ const liveCache = new Map(); // videoId → { at, state } 3分キャッシュ(�
 async function ytVideoState(videoId) {
   const cached = liveCache.get(videoId);
   if (cached && Date.now() - cached.at < 3 * 60_000) return cached.state;
-  const state = { live: false, upcoming: false, startTs: null };
+  const state = { live: false, upcoming: false, startTs: null, determined: false };
   const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 15000);
   if (res.ok && res.body) {
     const reader = res.body.getReader();
@@ -68,7 +68,10 @@ async function ytVideoState(videoId) {
         if (done) break;
         buf += dec.decode(value, { stream: true });
         const live = buf.match(/"isLiveNow":(true|false)/);
-        if (live) state.live = live[1] === "true";
+        if (live) {
+          state.live = live[1] === "true";
+          state.determined = true;
+        }
         if (buf.includes("upcomingEventData")) state.upcoming = true;
         if (!state.startTs) {
           const ts = buf.match(/"startTimestamp":"([^"]+)"/);
@@ -80,7 +83,9 @@ async function ytVideoState(videoId) {
       try { await reader.cancel(); } catch { /* 既に閉じている */ }
     }
   }
-  liveCache.set(videoId, { at: Date.now(), state });
+  // 確定した判定は 3 分キャッシュ。シグナル無し(制限ページ等の不確定)は
+  // 実質 60 秒で再判定する(誤った false を長く引きずらない)
+  liveCache.set(videoId, { at: Date.now() - (state.determined ? 0 : 120_000), state });
   return state;
 }
 
@@ -100,6 +105,9 @@ async function checkYouTube(item, onItemChanged) {
     let upcomingStartTs = null;
     for (const entry of entries.slice(0, 4)) {
       const st = await ytVideoState(entry.videoId);
+      if (process.env.MULTIVIEW_LOG === "1") {
+        console.log(`[watch] ${item.label} ${entry.videoId} live=${st.live} upcoming=${st.upcoming} startTs=${st.startTs}`);
+      }
       if (st.live) return { live: true, videoId: entry.videoId };
       // 予定枠(upcomingEventData+開始時刻あり)を1つ記録
       if (!upcomingStartTs && st.upcoming && st.startTs) upcomingStartTs = st.startTs;
@@ -275,18 +283,24 @@ export class WatchManager {
     if (!this.checking) {
       this.checking = (async () => {
         const items = [];
-        for (const item of this.list) {
-          const r = item.kind === "youtube" ? await checkYouTube(item, () => this.save()) : await checkTwitch(item);
-          items.push({
-            id: item.id,
-            kind: item.kind,
-            label: item.label,
-            channel: item.kind === "youtube" ? (item.handle ? "@" + item.handle : item.channelId) : item.channel,
-            ...r,
-          });
+        try {
+          for (const item of this.list) {
+            // チャンネル間に小休止を入れる(起動直後のバーストで YouTube に制限されないように)
+            if (items.length) await new Promise(r => setTimeout(r, 250));
+            const r = item.kind === "youtube" ? await checkYouTube(item, () => this.save()) : await checkTwitch(item);
+            items.push({
+              id: item.id,
+              kind: item.kind,
+              label: item.label,
+              channel: item.kind === "youtube" ? (item.handle ? "@" + item.handle : item.channelId) : item.channel,
+              ...r,
+            });
+          }
+          this.cache = { items, checkedAt: Date.now() };
+        } finally {
+          // 例外が起きても checking を必ず解放する(解放しないと監視が永久に死ぬ)
+          this.checking = null;
         }
-        this.cache = { items, checkedAt: Date.now() };
-        this.checking = null;
       })();
     }
     await this.checking;

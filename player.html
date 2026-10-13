@@ -32,14 +32,27 @@
       f.src = `https://player.twitch.tv/?channel=${encodeURIComponent(q.get("ch") ?? "")}&parent=${location.hostname}&autoplay=true`;
     }
 
+    // プレイヤー API の準備ができた瞬間(onReady)に即再生開始する。
+    // タイマー起動(0.8/1.5/4/8秒)は onReady が取れない場合の保険
+    let apiReady = false;
+    function kick() {
+      f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+      for (const func of ["unMute", "playVideo", "unmute", "play"]) {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+      }
+    }
     window.addEventListener("message", (e) => {
       if (e.data && e.data.mv === "player-command") {
         f.contentWindow.postMessage(JSON.stringify({ event: "command", func: e.data.func, args: e.data.args ?? [] }), "*");
         return;
       }
-      // YouTube API からの状態配信を記録する(時間同期パネルが main 経由で読む)
       try {
         const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (d.event === "onReady" && !apiReady) {
+          apiReady = true;
+          kick();
+          return;
+        }
         if (d.event === "infoDelivery" && d.info) {
           if (d.info.currentTime !== undefined) mvState.time = d.info.currentTime;
           if (d.info.duration !== undefined) mvState.duration = d.info.duration;
@@ -47,24 +60,15 @@
         }
       } catch { }
     });
+    f.addEventListener("load", () => {
+      for (const delay of [800, 1500, 4000, 8000]) setTimeout(kick, delay);
+    });
     // メインプロセスからのプレイヤー操作(音量など)は preload の playerBridge で届く
     if (window.playerBridge) {
       window.playerBridge.onCommand((d) => {
         f.contentWindow.postMessage(JSON.stringify({ event: "command", func: d.func, args: d.args ?? [] }), "*");
       });
     }
-
-    function kick() {
-      // listening(イベント購読)を先に送ってから再生開始とミュート解除。
-      // YouTube の API 初期化タイミングに左右されるため複数回送る
-      f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
-      for (const func of ["unMute", "playVideo", "unmute", "play"]) {
-        f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
-      }
-    }
-    f.addEventListener("load", () => {
-      for (const delay of [1500, 4000, 8000]) setTimeout(kick, delay);
-    });
   </script>
 </body>
 </html>

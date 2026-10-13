@@ -264,10 +264,11 @@ function setListen(targetSlot, on) {
   saveSlots();
   // 🔊を押した窓の再生を確実に開始させる(YouTube はビューがミュートだと
   // 再生を開始しないため、player.html 経由で kick を送る)。
-  // その後 capture の再接続を行い、音が流れ始めた音を拾う
+  // キャプチャが未確立なら即張って、音が鳴るまでの時間を最小化する
   if (on && desktop) {
     playerCommand(targetSlot, "unMute", []);
     playerCommand(targetSlot, "playVideo", []);
+    ensureMeters().then(() => syncOutputs()).catch(() => { });
     for (const delay of [3000, 8000]) {
       setTimeout(() => {
         if (!targetSlot.audio?.listen) return;
@@ -922,6 +923,10 @@ renderAll();
 if (desktop) {
   // ビューのキャプチャ(音声出力の経路)を確立する。聞く窓の音は capture 経由で鳴る
   ensureMeters().catch(() => { });
+  // ビューが新しく作られたらすぐキャプチャを張る(🔊押下から音が出るまでの遅延削減)
+  window.multiview.onViewChanged?.(() => {
+    ensureMeters().then(() => syncOutputs()).catch(() => { });
+  });
   voiceBtn.hidden = false;
   voiceBtn.setAttribute("aria-pressed", String(voiceBoost));
   loginBtn.hidden = false;

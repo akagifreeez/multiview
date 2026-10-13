@@ -347,9 +347,11 @@ function syncViews(event, payload) {
           const [w, h] = win.getContentSize();
           view.setBounds({ x: 0, y: 0, width: w, height: h });
         });
-        view.webContents.on("leave-html-full-screen", () => applyLayout(m));
+      view.webContents.on("leave-html-full-screen", () => applyLayout(m));
         win.contentView.addChildView(view); // メインページ(UI)より前面に重なる
         m.views.set(item.id, view);
+        // renderer に新ビューの音声キャプチャをすぐ張らせる(🔊までの遅延削減)
+        win.webContents.send("mv:views-changed");
       } else if (view.mvKey !== sourceKey) {
         // 差し替え: 同じスロットで別の配信になった場合はビューを付け替える
         view.mvKey = sourceKey;

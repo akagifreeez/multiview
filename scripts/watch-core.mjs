@@ -76,12 +76,10 @@ async function checkYouTube(item, onItemChanged) {
     }
   }
   try {
-    const res = await fetchWithTimeout(`https://www.youtube.com/feeds/videos.xml?channel_id=${item.channelId}`, { headers: UA_HEADERS });
-    if (!res.ok) return { live: null };
-    const xml = await res.text();
-    const ids = [...xml.matchAll(/<yt:videoId>([\w-]{11})<\/yt:videoId>/g)].map(m => m[1]).slice(0, 3);
-    for (const id of ids) {
-      if (await ytVideoIsLive(id)) return { live: true, videoId: id };
+    // アーカイブ一覧とキャッシュを共有した取得(重複叩きによる 404/500 を避ける)
+    const entries = await fetchChannelRss(item.channelId);
+    for (const entry of entries.slice(0, 3)) {
+      if (await ytVideoIsLive(entry.videoId)) return { live: true, videoId: entry.videoId };
     }
     return { live: false };
   } catch {
@@ -110,17 +108,38 @@ async function checkTwitch(item) {
 const rssCache = new Map(); // channelId → { at, entries }
 const startTsCache = new Map(); // videoId → epoch seconds
 
-// チャンネルの最近の動画(RSS・15件・5分キャッシュ)
-export async function ytRecentVideos(channelId) {
+// チャンネル RSS の取得(ライブチェックとアーカイブ一覧の共有キャッシュ・5分)。
+// YouTube は同一 URL を短時間に重複して叩くと 404/500 を返すことがあるため、
+// 1 回リトライし、キャッシュがあれば古いものでもフォールバックに使う
+async function fetchChannelRss(channelId) {
   const cached = rssCache.get(channelId);
   if (cached && Date.now() - cached.at < 5 * 60_000) return cached.entries;
-  const res = await fetchWithTimeout(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, { headers: UA_HEADERS }, 15000);
-  if (!res.ok) throw new Error(`RSS ${res.status}`);
-  const xml = await res.text();
-  const entries = [...xml.matchAll(/<entry>[\s\S]*?<yt:videoId>([\w-]{11})<\/yt:videoId>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<published>([^<]+)<\/published>[\s\S]*?<\/entry>/g)]
-    .map(m => ({ videoId: m[1], title: m[2].trim(), published: m[3] }));
-  rssCache.set(channelId, { at: Date.now(), entries });
-  return entries;
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetchWithTimeout(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, { headers: UA_HEADERS }, 15000);
+      if (res.ok) {
+        const xml = await res.text();
+        const entries = [...xml.matchAll(/<entry>[\s\S]*?<yt:videoId>([\w-]{11})<\/yt:videoId>[\s\S]*?<title>([\s\S]*?)<\/title>[\s\S]*?<published>([^<]+)<\/published>[\s\S]*?<\/entry>/g)]
+          .map(m => ({ videoId: m[1], title: m[2].trim(), published: m[3] }));
+        rssCache.set(channelId, { at: Date.now(), entries });
+        return entries;
+      }
+      lastErr = new Error(`RSS ${res.status}`);
+    } catch (e) {
+      lastErr = e;
+    }
+    // 間欠的な 404/500 に対するバックオフ付きリトライ
+    await new Promise(r => setTimeout(r, 1500 * (attempt + 1)));
+  }
+  // 取得失敗でも古いキャッシュがあればそれを使う(アーカイブ一覧が空にならないように)
+  if (cached) return cached.entries;
+  throw lastErr;
+}
+
+// チャンネルの最近の動画(RSS・15件)
+export async function ytRecentVideos(channelId) {
+  return fetchChannelRss(channelId);
 }
 
 // 動画の配信開始時刻(watch ページの startTimestamp・エポック秒)。アーカイブの時間同期の基準。

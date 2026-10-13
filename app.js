@@ -773,7 +773,7 @@ function pushLayoutData() {
           x: rect.x + rect.width, y: rect.y, width: chatW, height: rect.height,
         });
       }
-      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, rect };
+      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video, rect };
     })
     .filter(Boolean);
 }

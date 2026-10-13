@@ -324,6 +324,12 @@ function syncViews(event, payload) {
       view.setBackgroundColor("#000000");
       view.mvKey = sourceKey;
       view.webContents.setAudioMuted(true); // 初期は無音(listen 指定で解除)
+      // デバッグ: MULTIVIEW_LOG=1 でビュー内のコンソールも出す(埋め込みエラーの切り分け)
+      if (process.env.MULTIVIEW_LOG === "1") {
+        view.webContents.on("console-message", (_e, _level, message) => {
+          console.log(`[view ${String(sourceKey).slice(0, 12)}] ${String(message).slice(0, 180)}`);
+        });
+      }
       if (argv.includes("--probe-auto")) {
         // デバッグ: フレームごとのロード状況(YouTube iframe が読めているか)
         view.webContents.on("did-frame-finish-load", async (_e, isMainFrame, frameProcessId, frameRoutingId) => {
@@ -607,6 +613,7 @@ function desktopStatus() {
         id: id.slice(0, 8),
         source: view.mvKey ?? "?",
         muted: view.webContents.isAudioMuted(),
+        url: (view.webContents.getURL() ?? "").slice(0, 90),
       })),
     })),
   };

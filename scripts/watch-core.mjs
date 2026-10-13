@@ -117,7 +117,8 @@ async function checkTwitch(item) {
 
 // ── アーカイブ閲覧・時間同期用 ────────────────
 
-const rssCache = new Map(); // channelId → { at, entries }
+const rssCache = new Map(); // channelId → { at, entries }(ライブチェック用・RSS形式)
+const videosTabCache = new Map(); // channelId → { at, entries }(アーカイブ一覧用・動画タブ形式)
 const startTsCache = new Map(); // videoId → epoch seconds
 
 // チャンネル RSS の取得(ライブチェックとアーカイブ一覧の共有キャッシュ・5分)。
@@ -149,9 +150,35 @@ async function fetchChannelRss(channelId) {
   throw lastErr;
 }
 
-// チャンネルの最近の動画(RSS・15件)
+// チャンネルの最近の動画(動画タブ /videos から抽出・ショートは含まれない)。
+// RSS はショートが混ざるためアーカイブ一覧には使わない。5 分キャッシュ。
+// 取得に失敗したら RSS にフォールバック(ショート混入は許容)
 export async function ytRecentVideos(channelId) {
-  return fetchChannelRss(channelId);
+  const cached = videosTabCache.get(channelId);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.entries;
+  let entries = null;
+  try {
+    const res = await fetchWithTimeout(`https://www.youtube.com/channel/${channelId}/videos`, { headers: UA_HEADERS }, 20000);
+    if (res.ok && res.body) {
+      const text = await res.text();
+      // サムネ URL の videoId → 直後に長さバッジ(text=分:秒)→ メタデータにタイトル(content)
+      const re = /"url":"[^"]*\/vi\/([\w-]{11})\/[\s\S]{0,1500}?"text":"(\d+:[\d:]+)"[\s\S]{0,5000}?"content":"([^"]{10,300})"/g;
+      const list = [];
+      const seen = new Set();
+      let m;
+      while ((m = re.exec(text)) && list.length < 15) {
+        if (seen.has(m[1])) continue;
+        seen.add(m[1]);
+        list.push({ videoId: m[1], duration: m[2], title: m[3] });
+      }
+      if (list.length) entries = list;
+    }
+  } catch { /* フォールバックへ */ }
+  if (!entries) {
+    entries = await fetchChannelRss(channelId).catch(() => []);
+  }
+  videosTabCache.set(channelId, { at: Date.now(), entries });
+  return entries;
 }
 
 // 動画の配信開始時刻(watch ページの startTimestamp・エポック秒)。アーカイブの時間同期の基準。

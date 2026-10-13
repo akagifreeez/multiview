@@ -1014,21 +1014,35 @@ function toolbarBottomPx() {
   return document.querySelector(".toolbar")?.getBoundingClientRect().bottom ?? 52;
 }
 
-// スナップ先の矩形(viewport 座標=プレビュー表示用)
+// スナップ先の矩形(viewport 座標=プレビュー表示用)。
+// 角(tl/tr/bl/br)は 1/4、左右端は半分、上端中央は全幅
 function snapViewportRect(zone) {
   const y0 = toolbarBottomPx() + 8;
   const h = window.innerHeight - 16 - y0;
   const w = window.innerWidth - 32;
   const halfW = Math.round((w - 12) / 2);
+  const halfH = Math.round((h - 12) / 2);
   if (zone === "left") return { x: 16, y: y0, width: halfW, height: Math.round(h) };
   if (zone === "right") return { x: 16 + halfW + 12, y: y0, width: halfW, height: Math.round(h) };
-  return { x: 16, y: y0, width: Math.round(w), height: Math.round(h) }; // top=全幅
+  if (zone === "top") return { x: 16, y: y0, width: Math.round(w), height: Math.round(h) };
+  const isR = zone === "tr" || zone === "br";
+  const isB = zone === "bl" || zone === "br";
+  return { x: isR ? 16 + halfW + 12 : 16, y: isB ? y0 + halfH + 12 : y0, width: halfW, height: halfH };
 }
 
 function snapZoneFor(cx, cy) {
-  if (cx <= SNAP_EDGE) return "left";
-  if (cx >= window.innerWidth - SNAP_EDGE) return "right";
-  if (cy <= toolbarBottomPx() + SNAP_EDGE) return "top";
+  const y0 = toolbarBottomPx();
+  const nearL = cx <= SNAP_EDGE;
+  const nearR = cx >= window.innerWidth - SNAP_EDGE;
+  const nearT = cy <= y0 + SNAP_EDGE;
+  const nearB = cy >= window.innerHeight - SNAP_EDGE;
+  if (nearL && nearT) return "tl";
+  if (nearR && nearT) return "tr";
+  if (nearL && nearB) return "bl";
+  if (nearR && nearB) return "br";
+  if (nearL) return "left";
+  if (nearR) return "right";
+  if (nearT) return "top";
   return null;
 }
 

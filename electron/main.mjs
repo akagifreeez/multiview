@@ -28,7 +28,9 @@ const { TwitchChatHub } = require("../electron/irc.cjs");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WATCH_FILE = path.join(ROOT, "data", "watch.json");
-const APP_PORT = 8813; // 固定(localStorage の永続先 origin がポートに依存するため)
+// 固定(localStorage の永続先 origin がポートに依存するため)。例外的に
+// MULTIVIEW_PORT で変えられるのはテスト用(本番利用は必ず既定 8813)
+const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
 
 const argv = process.argv.slice(2);
 const shotArg = argv.find(a => a.startsWith("--shot="));
@@ -837,6 +839,26 @@ async function setSlotsExternal(slots) {
             });
           })()`);
           console.log("probe-free: snap(left):", snap, "(previewShown=true・rect.x≈16・rect.w≈半幅が期待)");
+          // 角スナップ: 右下角 → 1/4
+          const snapCorner = await win.webContents.executeJavaScript(`(async () => {
+            const rootEl = document.querySelector('.slot[data-id="probe-a"]');
+            const bar = rootEl.querySelector(".slot-bar");
+            const mk = (t, x, y) => new PointerEvent(t, { pointerId: 10, clientX: x, clientY: y, bubbles: true, button: 0 });
+            bar.dispatchEvent(mk("pointerdown", 300, 300));
+            await new Promise(r => setTimeout(r, 80));
+            rootEl.dispatchEvent(mk("pointermove", window.innerWidth - 200, window.innerHeight - 200));
+            await new Promise(r => setTimeout(r, 80));
+            rootEl.dispatchEvent(mk("pointermove", window.innerWidth - 3, window.innerHeight - 3));
+            await new Promise(r => setTimeout(r, 80));
+            const previewShown = !!document.getElementById("snap-preview");
+            rootEl.dispatchEvent(mk("pointerup", window.innerWidth - 3, window.innerHeight - 3));
+            await new Promise(r => setTimeout(r, 150));
+            const halfW = Math.round((window.innerWidth - 32 - 12) / 2);
+            const halfH = Math.round((window.innerHeight - 16 - 60 - 12) / 2); // ツールバー52+8 を想定
+            const r = JSON.parse(localStorage.getItem("multiview.probefree.slots.v2"))[0].rect;
+            return JSON.stringify({ previewShown, r, halfW, halfH });
+          })()`);
+          console.log("probe-free: snap(corner br):", snapCorner, "(previewShown=true・r.w==halfW・r.h==halfH が期待)");
           // 動画クリック=前面化: probe-b のビュー内で mousedown を流す
           const viewB = managerFor(win).views.get("probe-b");
           await viewB?.webContents.executeJavaScript(`window.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))`).catch(() => { });

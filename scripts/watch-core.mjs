@@ -32,7 +32,19 @@ export function parseWatchTarget(text) {
 }
 
 async function fetchWithTimeout(url, opts = {}, ms = 10000) {
-  return fetch(url, { ...opts, signal: AbortSignal.timeout(ms) });
+  // 早期脱出するストリーミング読みに備えて controller を応答にくっつける。
+  // reader.cancel() だけだと undici 内部の assert(!this.paused)(ソケット切断との
+  // レース)で主プロセスごと落ちることがあるため、脱出側は abort で潰してもらう
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    const res = await fetch(url, { ...opts, signal: controller.signal });
+    res.mvAbort = () => controller.abort();
+    return res;
+  } catch (e) {
+    clearTimeout(timer);
+    throw e;
+  }
 }
 
 async function resolveChannelId(item, onItemChanged) {
@@ -81,6 +93,9 @@ async function ytVideoState(videoId) {
       }
     } finally {
       try { await reader.cancel(); } catch { /* 既に閉じている */ }
+      // cancel だけだと undici 内部の assert(!this.paused)(ソケット切断とのレース)
+      // で主プロセスが落ちることがあるため、接続ごと破棄する
+      res.mvAbort?.();
     }
   }
   // 確定した判定は 3 分キャッシュ。シグナル無し(制限ページ等の不確定)は
@@ -224,6 +239,9 @@ export async function ytVideoStartTs(videoId) {
       }
     } finally {
       try { await reader.cancel(); } catch { /* 既に閉じている */ }
+      // cancel だけだと undici 内部の assert(!this.paused)(ソケット切断とのレース)
+      // で主プロセスが落ちることがあるため、接続ごと破棄する
+      res.mvAbort?.();
     }
   }
   if (sec !== null) startTsCache.set(videoId, sec);

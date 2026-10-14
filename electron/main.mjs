@@ -26,6 +26,16 @@ const require = createRequire(import.meta.url);
 const { AdblockEngine } = require("../electron/adblock.cjs");
 const { TwitchChatHub } = require("../electron/irc.cjs");
 
+// 常駐視聴アプリなので、主プロセスの予期しない例外で窓ごと落ちないようにする。
+// 実際に観測されたのは undici 内部の assert(!this.paused)(ストリーミング中断と
+// ソケット切断のレース)。例外はログに残して続行する
+process.on("uncaughtException", (e) => {
+  console.error("multiview: uncaughtException (無視して続行)", e);
+});
+process.on("unhandledRejection", (e) => {
+  console.error("multiview: unhandledRejection (無視して続行)", e);
+});
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WATCH_FILE = path.join(ROOT, "data", "watch.json");
 // 固定(localStorage の永続先 origin がポートに依存するため)。例外的に

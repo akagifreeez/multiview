@@ -952,6 +952,21 @@ async function setSlotsExternal(slots) {
           })()`);
           console.log(`probe-free: window2(p=${prof}) views=${w2m.views.size} drag+snap:`, w2,
             "(views=1・left=16・w≈半幅が期待)");
+          // 窓2でも ⇥メニュー表示中にビューが隠れるか(窓1と同じ挙動か)
+          await win2.webContents.executeJavaScript(`(async () => {
+            document.querySelector('.slot[data-id="probe-w2"] .slot-move').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            await new Promise(r => setTimeout(r, 300));
+            return true;
+          })()`);
+          const w2visOpen = [...w2m.views.values()].map(v => { try { return v.getVisible(); } catch { return "?"; } });
+          const w2menuShown = await win2.webContents.executeJavaScript(`(() => {
+            const shown = !!document.getElementById("move-menu");
+            document.querySelector('.slot[data-id="probe-w2"] .slot-move').dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            return shown;
+          })()`);
+          await new Promise(r => setTimeout(r, 300));
+          const w2visClosed = [...w2m.views.values()].map(v => { try { return v.getVisible(); } catch { return "?"; } });
+          console.log(`probe-free: window2 move-menu shown=${w2menuShown} visible(open)=${JSON.stringify(w2visOpen)} visible(closed)=${JSON.stringify(w2visClosed)} (shown=true・open時false が期待)`);
           // ── ⇥移動(moveSlotTo と同じ手順: 移動先キーへ書き込み→reloadProfile)──
           // 既に開いている窓への移動で即反映されること+画面外矩形の丸めも確認
           await win.webContents.executeJavaScript(`(async () => {

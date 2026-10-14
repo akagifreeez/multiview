@@ -24,6 +24,13 @@
   // ライブ状態の前回値(id → live)。前回 false/null → 今 true になったら「開始」を検知
   const lastLive = new Map();
 
+  // 初回スキャン(窓を開いた直後の1回目)の扱い。既にライブの配信を開くのは
+  // 既定ウィンドウだけ(離席中に始まった配信を起動時に追いつくため)。
+  // それ以外の窓や ⇥移動後の再読み込み(mvSkipFirstScan フラグ付き)では開かない
+  // — 窓2を開くたび・移動のたびに監視対象が全部開いていた問題の対策
+  let firstScan = true;
+  let openOnFirstScan = false;
+
   autoOpenEl.checked = localStorage.getItem(LS_AUTOOPEN) !== "off";
   autoOpenEl.addEventListener("change", () => {
     localStorage.setItem(LS_AUTOOPEN, autoOpenEl.checked ? "on" : "off");
@@ -176,14 +183,21 @@
       return;
     }
     if (!Array.isArray(cache.items)) return;
+    if (firstScan) {
+      openOnFirstScan = PROFILE === "default"
+        && sessionStorage.getItem("mvSkipFirstScan") !== "1"
+        && autoOpenEl.checked;
+      sessionStorage.removeItem("mvSkipFirstScan");
+      firstScan = false;
+    }
     for (const item of cache.items) {
       const prev = lastLive.get(item.id);
       lastLive.set(item.id, item.live);
-      // 初回観測は記録のみ。窓を開いた瞬間や ⇥移動直後のリロードでは既にライブの
-      // 配信まで「開始検知」として全部自動オープンしてしまう(窓2を開くと監視対象が
-      // 全部開く問題)。ライブ開始の検知は実際の遷移(false→true)だけにする
-      if (prev === undefined) continue;
-      if (item.live !== true || prev === true) continue;
+      // 開始の検知: 実際の遷移(false/null→true)か、既定ウィンドウ起動直後の
+      // 初回スキャンでライブだった場合だけ。単なる初回観測では開かない
+      const transition = item.live === true && prev !== undefined && prev !== true;
+      const firstScanLive = openOnFirstScan && item.live === true && prev === undefined;
+      if (!transition && !firstScanLive) continue;
       if (!isValid(item)) continue;
       if (alreadyOpen(item)) continue;
       toast(`${item.label} が配信開始`);

@@ -610,10 +610,16 @@ ipcMain.handle("mv:chat:remove-slot", (event, slotId) => {
   return { ok: true };
 });
 
-// 指定プロファイルのウィンドウを再読み込み(窓の移動先での反映用)
+// 指定プロファイルのウィンドウを再読み込み(窓の移動先での反映用)。
+// 移動(⇥)起因の再読み込みでは初回スキャンの自動オープンを止める
+// (移動のたびに監視対象が全部開いていた)
 ipcMain.handle("mv:reload-profile", (_e, profile) => {
   const win = wins.get(String(profile));
-  if (win) win.webContents.reload();
+  if (win) {
+    win.webContents.executeJavaScript(`sessionStorage.setItem("mvSkipFirstScan", "1")`)
+      .catch(() => { })
+      .finally(() => win.webContents.reload());
+  }
   return { ok: true };
 });
 // 開いているウィンドウのプロファイル一覧(⇥移動メニューの候補絞り込み用・自分は除く)
@@ -803,10 +809,17 @@ async function setSlotsExternal(slots) {
           await new Promise(r => setTimeout(r, 4500));
           const m = managerFor(win);
           const dump = (mm) => JSON.stringify([...mm.views.keys()].map(id => {
-            const it = mm.lastList.find(x => x.id === id);
-            return { id, w: it?.rect.width, h: it?.rect.height };
+            const id2 = mm.lastList.find(x => x.id === id);
+            return { id, w: id2?.rect.width, h: id2?.rect.height };
           }));
           console.log(`probe-free: views=${m.views.size} rects=${dump(m)}`);
+          // 既定ウィンドウは起動時スキャンでライブ中の監視対象を自動オープンする(窓2はしない)
+          {
+            const defWin = wins.get("default");
+            const defViews = defWin && !defWin.isDestroyed() ? managerFor(defWin).views.size : -1;
+            const defAuto = await win.webContents.executeJavaScript(`localStorage.getItem("multiview.default.autoOpen")`);
+            console.log(`probe-free: default-window boot-open views=${defViews} autoOpen=${defAuto} (autoOpen が on なら≈7 が期待)`);
+          }
           const drag = await win.webContents.executeJavaScript(`(async () => {
             const rootEl = document.querySelector('.slot[data-id="probe-a"]');
             const bar = rootEl?.querySelector(".slot-bar");

@@ -945,7 +945,9 @@ function endMenuOverlay() {
 function setViewsHidden(hidden) {
   if (viewsHidden === hidden) return;
   viewsHidden = hidden;
-  pushLayout();
+  // 開閉は即時反映させる。rAF 経由(pushLayout)だと窓が他の窓の後ろ(occluded)の
+  // ときに rAF が止まり、隠す指示が飛ばずメニューが動画の下に沈むことがある
+  pushLayoutSync();
 }
 
 window.addEventListener("resize", () => pushLayout());

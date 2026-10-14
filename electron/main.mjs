@@ -24,7 +24,6 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { AdblockEngine } = require("../electron/adblock.cjs");
-const { TwitchChatHub } = require("../electron/irc.cjs");
 
 // 常駐視聴アプリなので、主プロセスの予期しない例外で窓ごと落ちないようにする。
 // 実際に観測されたのは undici 内部の assert(!this.paused)(ストリーミング中断と
@@ -519,11 +518,10 @@ ipcMain.handle("mv:player-command", (event, slotId, func, args) => {
   return true;
 });
 // ── コメントパネル ──
-// Twitch: IRC(匿名・読み取り専用)→ chat.html ビューへ流す。
-// YouTube: live_chat ポップアップページ(https://www.youtube.com/live_chat?v=…&is_popout=1)
-// をそのままビューで読む(ユーザー提供の URL 形式。本家チャットの見た目のまま出る)。
-
-const chatHub = new TwitchChatHub();
+// Twitch/YouTube とも本家のポップアップページをそのままビューで読む。
+// Twitch: https://www.twitch.tv/popout/{channel}/chat?popout=(ユーザー提供の URL 形式)
+// YouTube: https://www.youtube.com/live_chat?v=…&is_popout=1
+// 本家チャットの見た目のまま出て、ログイン Cookie も session 共有で反映される。
 
 // 自動音声切替用: 各ビューの音声を分析するための capture ID(要求元窓限定・10 秒有効)
 ipcMain.handle("mv:capture-ids", (event) => {
@@ -554,7 +552,6 @@ ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {
       },
     });
     view.setBackgroundColor("#1e1e20");
-    view.mvChannel = payload?.kind === "twitch" ? payload?.channel ?? null : null; // 接続解除用に保持
     m.chatViews ??= new Map();
     m.chatViews.set(slotId, view);
     win.contentView.addChildView(view);
@@ -563,27 +560,17 @@ ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {
       // YouTube: 本家の live_chat ポップアップをそのまま読む(ログイン Cookie も共有)
       view.webContents.loadURL(`https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(payload.videoId)}`);
     } else {
-      // Twitch: IRC → chat.html
-      const channel = payload?.channel;
-      view.webContents.loadURL(`http://127.0.0.1:${APP_PORT}/chat.html`);
-      view.webContents.once("did-finish-load", () => {
-        view.webContents.send("chat:system", `${channel} のコメントを表示中`);
-      });
-      chatHub.subscribe(channel, (c) => {
-        try {
-          if (!view.webContents?.isDestroyed()) view.webContents.send("chat:comment", c);
-        } catch { /* 破棄済みビューへの送信は無視 */ }
-      });
+      // Twitch: 本家のポップアップチャットをそのまま読む(本家の見た目・ログイン共有)
+      view.webContents.loadURL(`https://www.twitch.tv/popout/${encodeURIComponent(payload?.channel ?? "")}/chat?popout=`);
     }
   }
   return { ok: true };
 });
 
-// チャットビューの後片付け(IRC 購読解除+ビュー破棄)。unsubscribe/remove で共用
+// チャットビューの後片付け(ビュー破棄)。unsubscribe/remove で共用
 function disposeChatView(m, win, slotId) {
   const view = m.chatViews?.get(slotId);
   if (!view) return false;
-  if (view.mvChannel) chatHub.unsubscribe(view.mvChannel);
   win.contentView.removeChildView(view);
   m.chatViews.delete(slotId);
   try { view.webContents.close(); } catch { }
@@ -915,6 +902,13 @@ async function setSlotsExternal(slots) {
           await new Promise(r => setTimeout(r, 300));
           const visClosed = [...managerFor(win).views.values()].map(v => { try { return v.getVisible(); } catch { return "?"; } });
           console.log(`probe-free: move-menu candidates=${menuInfo} visible(open)=${JSON.stringify(visOpen)} visible(closed)=${JSON.stringify(visClosed)} (open時false・closed時true が期待)`);
+          // Twitch コメント=本家ポップアップチャットを読むか
+          await win.webContents.executeJavaScript(`window.multiview.chatSubscribe("probe-a", { kind: "twitch", channel: "kenki521" })`);
+          await new Promise(r => setTimeout(r, 1200));
+          const cv = managerFor(win).chatViews?.get("probe-a");
+          const chatUrl = cv && !cv.webContents.isDestroyed() ? cv.webContents.getURL() : "(none)";
+          console.log(`probe-free: chat url=${chatUrl.slice(0, 90)} (twitch.tv/popout/kenki521/chat が期待)`);
+          await win.webContents.executeJavaScript(`window.multiview.chatUnsubscribe("probe-a")`);
           // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
           const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);
           await new Promise(r => setTimeout(r, 1200));

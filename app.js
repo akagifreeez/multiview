@@ -308,11 +308,6 @@ let captionsOn = localStorage.getItem(LS_CAPTIONS) === "on";
 const captions = new Map(); // slotId → { proc, sink, accum, accumLen, busy }
 const captionsBtn = document.getElementById("captions-btn");
 
-function captionStripFor(slotId) {
-  const root = grid.querySelector(`.slot[data-id="${slotId}"]`);
-  return root?.querySelector(".slot-caption") ?? null;
-}
-
 function detachCaptionTap(slotId) {
   const st = captions.get(slotId);
   if (!st) return;
@@ -353,8 +348,6 @@ function attachCaptionTap(slot) {
     if (s.accumLen >= 16000 * 6 && !s.busy) sendCaptionChunk(slot.id);
   };
   captions.set(slot.id, st);
-  const strip = captionStripFor(slot.id);
-  if (strip) strip.hidden = false;
   return true;
 }
 
@@ -365,13 +358,8 @@ function attachCaptionTaps() {
     if (!captions.has(s.id)) attachCaptionTap(s);
   }
   for (const id of [...captions.keys()]) {
-    if (!slots.find(s => s.id === id)) {
-      detachCaptionTap(id);
-      const strip = captionStripFor(id);
-      if (strip) { strip.hidden = true; strip.textContent = ""; }
-    }
+    if (!slots.find(s => s.id === id)) detachCaptionTap(id);
   }
-  pushLayout(); // ストリップの出入りで stage が縮むのでビューを張り直す
 }
 
 function sendCaptionChunk(slotId) {
@@ -402,8 +390,6 @@ function setCaptions(on) {
   captionsBtn.setAttribute("aria-pressed", String(on));
   if (!on) {
     for (const id of [...captions.keys()]) detachCaptionTap(id);
-    for (const el of grid.querySelectorAll(".slot-caption")) el.hidden = true;
-    pushLayout();
     return;
   }
   if (!desktop) { captionsOn = false; return; }
@@ -424,12 +410,6 @@ function setCaptions(on) {
 }
 captionsBtn.addEventListener("click", () => setCaptions(!captionsOn));
 
-window.multiview.onCaptionText?.(({ slotId, text }) => {
-  const strip = captionStripFor(slotId);
-  if (!strip) return;
-  strip.textContent = text || "";
-  strip.hidden = !text;
-});
 window.multiview.onToast?.((message) => toast(message));
 
 async function ensureMeters() {

@@ -45,6 +45,11 @@ const WATCH_FILE = path.join(DATA_DIR, "watch.json");
 // 固定(localStorage の永続先 origin がポートに依存するため)。例外的に
 // MULTIVIEW_PORT で変えられるのはテスト用(本番利用は必ず既定 8813)
 const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
+// テスト用ポートのときは userData も分離する(稼働中の本体と
+// キャッシュ/フィルタ/監視リストを奪い合わない)
+if (APP_PORT !== 8813) {
+  app.setPath("userData", path.join(app.getPath("userData"), "test-" + APP_PORT));
+}
 
 const argv = process.argv.slice(2);
 const shotArg = argv.find(a => a.startsWith("--shot="));
@@ -687,8 +692,9 @@ ipcMain.handle("mv:caption:chunk", async (event, slotId, abuf) => {
     if (!res.ok) throw new Error(`whisper HTTP ${res.status}`);
     let text = (await res.text()).trim();
     try { const j = JSON.parse(text); text = String(j.text ?? "").trim(); } catch { }
-    const win = BrowserWindow.fromWebContents(event.sender);
-    win?.webContents.send("mv:caption:text", { slotId, text: text.replace(/\s+/g, " ") });
+    // 字幕はプレイヤー(ビュー内)に直接重ねて表示する
+    const view = managerFor(BrowserWindow.fromWebContents(event.sender)).views.get(slotId);
+    view?.webContents.send("mv:player-caption", text.replace(/\s+/g, " "));
     return { ok: true };
   } catch (e) {
     return { error: e.message };
@@ -963,6 +969,7 @@ async function setSlotsExternal(slots) {
           { id: "probe-b", kind: "twitch", channel: "shirone", audio: { volume: 100, listen: false }, rect: { x: 720, y: 40, w: 640, h: 394 } },
         ]));
         localStorage.setItem("multiview.probefree.freelayout", "1");
+        localStorage.setItem("multiview.probefree.captions", "off"); // 字幕テストは決定論的に ON する
       })()`;
       win.webContents.once("did-finish-load", async () => {
         try {
@@ -1101,6 +1108,22 @@ async function setSlotsExternal(slots) {
             return JSON.stringify({ heads: heads.length, after });
           })()`);
           console.log(`probe-free: archive-panel: ${archTest} (heads=7・クリア後クリックで after≥1=リスナーが効いている が期待)`);
+          // 字幕: ビュー内(動画の下に重ねる表示)へ届くか
+          await win.webContents.executeJavaScript(`(async () => {
+            document.getElementById("captions-btn").click();
+            await new Promise(r => setTimeout(r, 1200));
+            return true;
+          })()`);
+          // チャンク処理と同じ経路: ビューの webContents へ直接送る
+          managerFor(win).views.get("probe-a")?.webContents.send("mv:player-caption", "字幕の表示テストです。動画の下に重ねて出ます。");
+          await new Promise(r => setTimeout(r, 700));
+          const capView = managerFor(win).views.get("probe-a");
+          const capText = capView && !capView.webContents.isDestroyed()
+            ? await capView.webContents.executeJavaScript(`(() => { const el = document.querySelector(".mv-caption"); return JSON.stringify({ hidden: el.hidden, text: el.textContent.slice(0, 24) }); })()`).catch((e) => "(read-error: " + e.message + ")")
+            : "(no-view)";
+          console.log(`probe-free: captions: ${capText} (hidden=false・text が入っている が期待)`);
+          await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
+          await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
           // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
           const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);
           await new Promise(r => setTimeout(r, 1200));

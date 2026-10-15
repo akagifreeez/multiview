@@ -5,10 +5,29 @@
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
     iframe { border: 0; width: 100%; height: 100%; display: block; }
+    /* 字幕: 動画の下に重ねる(本家プレイヤーの字幕と同じ位置) */
+    .mv-caption {
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      max-width: 88%;
+      padding: 6px 12px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.62);
+      color: #fff;
+      font-family: -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      pointer-events: none;
+      white-space: pre-wrap;
+    }
+    .mv-caption[hidden] { display: none; }
   </style>
 </head>
 <body>
   <iframe id="p" allow="fullscreen; autoplay; encrypted-media"></iframe>
+  <div class="mv-caption" hidden></div>
   <script>
     // WebContentsView 用のプレイヤーページ。窓ごとに独立した webContents で読まれるため、
     // 音声(キャプチャ分析・ミュート・音量)が窓単位で制御できる。
@@ -70,6 +89,14 @@
         if (mvState.playing) { clearInterval(poll); return; }
         kick();
       }, 15000);
+    }
+    // 字幕(ローカル whisper の文字起こし結果)。動画の下に重ねて表示する
+    if (window.playerBridge?.onCaption) {
+      window.playerBridge.onCaption((text) => {
+        const el = document.querySelector(".mv-caption");
+        el.textContent = text || "";
+        el.hidden = !text;
+      });
     }
     // メインプロセスからのプレイヤー操作(音量など)は preload の playerBridge で届く
     if (window.playerBridge) {

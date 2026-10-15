@@ -12,7 +12,8 @@
 // デバッグ: --shot=path.png を付けると最初の窓のスクリーンショットを保存して終了する
 
 import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, Notification, WebContentsView, webFrameMain } from "electron";
-import { promises as fs } from "node:fs";
+import { promises as fs, createWriteStream, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
@@ -543,6 +544,159 @@ ipcMain.handle("mv:player-state", (event, slotId) => {
   const view = managerFor(win).views.get(slotId);
   if (!view) return null;
   return view.webContents.executeJavaScript("window.getState ? window.getState() : null").catch(() => null);
+});
+
+// ── 字幕(ローカル whisper.cpp サーバ)──
+// whisper-server.exe(whisper.cpp CUDA ビルド)+ kotoba-whisper(日本語特化)を
+// 常駐させ、renderer から届いた 16kHz mono PCM チャンクを文字起こしして戻す。
+// エンジンが無い場合は初回有効化時に自動ダウンロードする
+const CAPTION_PORT = 9178;
+const TOOLS_DIR = app.isPackaged ? path.join(app.getPath("userData"), "whisper") : path.join(ROOT, "tools", "whisper");
+const CAPTION_MODEL = path.join(TOOLS_DIR, "ggml-kotoba-whisper-v2.0-q5_0.bin");
+const CAPTION_ZIP_URL = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-win-cuda-12.4.0-x64.zip";
+const CAPTION_MODEL_URL = "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0-q5_0.bin";
+let captionSrv = null;
+let captionExeResolved = null;
+
+function resolveCaptionExe() {
+  if (captionExeResolved && existsSync(captionExeResolved)) return captionExeResolved;
+  const direct = path.join(TOOLS_DIR, "whisper-server.exe");
+  if (existsSync(direct)) return (captionExeResolved = direct);
+  // 1 階層下も探す(zip がフォルダ入りで展開される場合)
+  try {
+    const syncFs = require("node:fs");
+    for (const d of syncFs.readdirSync(TOOLS_DIR, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
+      const cand = path.join(TOOLS_DIR, d.name, "whisper-server.exe");
+      if (existsSync(cand)) return (captionExeResolved = cand);
+    }
+  } catch { }
+  return null;
+}
+
+function ensureCaptionServer() {
+  const exe = resolveCaptionExe();
+  if (!exe || !existsSync(CAPTION_MODEL)) return null;
+  if (captionSrv) return captionSrv;
+  captionSrv = spawn(exe, ["-m", CAPTION_MODEL, "--host", "127.0.0.1", "--port", String(CAPTION_PORT), "--language", "ja", "-t", "4"], {
+    windowsHide: true, stdio: ["ignore", "pipe", "pipe"], cwd: path.dirname(exe),
+  });
+  captionSrv.stderr.on("data", (d) => console.error("[whisper]", String(d).trim().slice(0, 200)));
+  captionSrv.stdout.on("data", () => { });
+  captionSrv.on("exit", () => { captionSrv = null; });
+  captionSrv.on("error", () => { captionSrv = null; });
+  return captionSrv;
+}
+
+function toastAllWindows(message) {
+  for (const [, w] of wins) {
+    if (!w.isDestroyed()) w.webContents.send("mv:toast", message);
+  }
+}
+
+async function downloadFile(url, dest, note) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} (${note})`);
+  const total = Number(res.headers.get("content-length") ?? 0);
+  let done = 0, last = 0;
+  const out = createWriteStream(dest);
+  await new Promise((resolve, reject) => {
+    res.body.on("data", (c) => {
+      done += c.length;
+      const now = Date.now();
+      if (total && now - last > 15000) {
+        last = now;
+        toastAllWindows(`${note} ${Math.round(done / total * 100)}%`);
+      }
+    });
+    res.body.pipe(out);
+    out.on("finish", resolve);
+    out.on("error", reject);
+    res.body.on("error", reject);
+  });
+}
+
+function extractZip(zip, dest) {
+  return new Promise((resolve, reject) => {
+    const p = spawn("powershell", ["-NoProfile", "-Command",
+      `Expand-Archive -LiteralPath '${zip}' -DestinationPath '${dest}' -Force`], { windowsHide: true });
+    p.on("exit", (code) => code === 0 ? resolve() : reject(new Error("展開に失敗しました (" + code + ")")));
+    p.on("error", reject);
+  });
+}
+
+ipcMain.handle("mv:caption:engine", async (event) => {
+  const send = (m) => { try { BrowserWindow.fromWebContents(event.sender)?.webContents.send("mv:toast", m); } catch { } };
+  try {
+    if (resolveCaptionExe() && existsSync(CAPTION_MODEL)) return { ok: true };
+    await fs.mkdir(TOOLS_DIR, { recursive: true });
+    if (!resolveCaptionExe()) {
+      send("字幕: 推論エンジンをダウンロード中(約650MB・数分)…");
+      const zip = path.join(TOOLS_DIR, "whisper-cuda.zip");
+      await downloadFile(CAPTION_ZIP_URL, zip, "字幕: エンジン");
+      send("字幕: 展開中…");
+      await extractZip(zip, TOOLS_DIR);
+      await fs.rm(zip, { force: true });
+    }
+    if (!resolveCaptionExe()) throw new Error("whisper-server.exe が見つかりません(zip の構造が想定外)");
+    if (!existsSync(CAPTION_MODEL)) {
+      send("字幕: モデルをダウンロード中(約540MB)…");
+      await downloadFile(CAPTION_MODEL_URL, CAPTION_MODEL, "字幕: モデル");
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error("multiview: caption engine setup failed:", e.message);
+    return { error: e.message };
+  }
+});
+
+function wavFromPcm(pcm) {
+  const h = Buffer.alloc(44);
+  h.write("RIFF", 0);
+  h.writeUInt32LE(36 + pcm.length, 4);
+  h.write("WAVE", 8);
+  h.write("fmt ", 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(16000, 24);
+  h.writeUInt32LE(32000, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write("data", 36);
+  h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+ipcMain.handle("mv:caption:chunk", async (event, slotId, abuf) => {
+  try {
+    const srv = ensureCaptionServer();
+    if (!srv) return { error: "engine-missing" };
+    const pcm = Buffer.from(abuf ?? []);
+    if (!pcm.length) return { ok: true };
+    const wav = wavFromPcm(pcm);
+    const boundary = "----mv" + Date.now();
+    const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="c.wav"\r\nContent-Type: audio/wav\r\n\r\n`);
+    const tail = Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\ntext\r\n--${boundary}--\r\n`);
+    const res = await fetch(`http://127.0.0.1:${CAPTION_PORT}/inference`, {
+      method: "POST",
+      headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
+      body: Buffer.concat([head, wav, tail]),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) throw new Error(`whisper HTTP ${res.status}`);
+    let text = (await res.text()).trim();
+    try { const j = JSON.parse(text); text = String(j.text ?? "").trim(); } catch { }
+    const win = BrowserWindow.fromWebContents(event.sender);
+    win?.webContents.send("mv:caption:text", { slotId, text: text.replace(/\s+/g, " ") });
+    return { ok: true };
+  } catch (e) {
+    return { error: e.message };
+  }
+});
+
+app.on("before-quit", () => {
+  try { captionSrv?.kill(); } catch { }
 });
 
 ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {

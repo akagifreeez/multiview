@@ -17,6 +17,7 @@
       </div>
       <button class="btn btn-secondary" id="free-layout" aria-pressed="false" title="窓を自由な位置・サイズに置く(バーのドラッグで移動、右下のグリップでサイズ変更)">自由配置</button>
       <button class="btn btn-secondary" id="voice-boost" aria-pressed="false" hidden title="声の帯域を強調して聞きやすくする(低域/高域を絞る)">声強調</button>
+      <button class="btn btn-secondary" id="captions-btn" aria-pressed="false" hidden title="聞いている窓の音声をローカルのAIで文字起こしして字幕表示(初回のみモデルをダウンロード)">字幕</button>
       <button class="btn btn-secondary" id="archive-btn" hidden title="監視チャンネルの過去配信(アーカイブ)を開く">アーカイブ</button>
       <button class="btn btn-secondary" id="sync-btn" hidden title="複数のアーカイブを実際の時刻で揃えて再生する">同期</button>
       <button class="btn btn-secondary" id="login-btn" hidden title="YouTube/Twitch にログインする(年齢制限や一部の埋め込み不可チャンネルが視聴できるようになる場合があります)">ログイン</button>
@@ -86,6 +87,7 @@
           </svg>
         </button>
       </div>
+      <div class="slot-caption" hidden></div>
     </section>
   </template>
 

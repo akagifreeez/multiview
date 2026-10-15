@@ -343,6 +343,22 @@ html.desktop body.arranging .slot:not(.arranging-slot) .slot-stage::after {
   background: #000;
 }
 
+/* 字幕ストリップ(聞いている窓の文字起こし)。ビューの矩形は stage 分だけなので
+   この帯は HTML として常に見える */
+.slot-caption {
+  flex: none;
+  padding: 5px 10px;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--separator);
+  color: var(--label);
+  font-size: 12px;
+  line-height: 1.45;
+  max-height: 40px;
+  overflow: hidden;
+}
+
+.slot-caption[hidden] { display: none; }
+
 .slot-player { position: absolute; inset: 0; }
 
 /* display 指定のある要素は hidden 属性の UA 既定(display: none)より強くなるため明示する */

@@ -43,4 +43,10 @@ contextBridge.exposeInMainWorld("multiview", {
   playerState: (slotId) => ipcRenderer.invoke("mv:player-state", slotId),
   // メインプロセスからの配信開始(通知クリック)を受け取る
   onOpenLive: (cb) => ipcRenderer.on("mv:open-live", (_e, detail) => cb(detail)),
+  // 字幕(ローカル whisper): 音声チャンクを送り、結果をイベントで受け取る
+  captionChunk: (slotId, pcmBuffer) => ipcRenderer.invoke("mv:caption:chunk", slotId, pcmBuffer),
+  captionEngine: () => ipcRenderer.invoke("mv:caption:engine"),
+  onCaptionText: (cb) => ipcRenderer.on("mv:caption:text", (_e, d) => cb(d)),
+  // main からの通知メッセージ(ダウンロード進捗など)
+  onToast: (cb) => ipcRenderer.on("mv:toast", (_e, message) => cb(message)),
 });

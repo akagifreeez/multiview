@@ -18,6 +18,7 @@ const PROFILE = (new URLSearchParams(location.search).get("p") ?? "default")
 const LS_SLOTS = `multiview.${PROFILE}.slots.v2`;
 const LS_COLS = `multiview.${PROFILE}.cols.v2`;
 const LS_FREE = `multiview.${PROFILE}.freelayout`;
+const LS_CAPTIONS = `multiview.${PROFILE}.captions`;
 const desktop = typeof window.multiview !== "undefined";
 
 const grid = document.getElementById("grid");
@@ -273,6 +274,8 @@ function setListen(targetSlot, on) {
   const volInput = root?.querySelector(".slot-vol");
   if (volInput) volInput.value = String(targetSlot.audio.volume);
   saveSlots();
+  // 字幕が ON なら、聞く窓が変わったのでタップ先を張り直す
+  if (captionsOn) attachCaptionTap();
   // 🔊を押した窓の再生を確実に開始させる(YouTube はビューがミュートだと
   // 再生を開始しないため、player.html 経由で kick を送る)。
   // キャプチャが未確立なら即張って、音が鳴るまでの時間を最小化する
@@ -295,6 +298,124 @@ function setListen(targetSlot, on) {
 
 const tracker = { meters: new Map(), timer: null };
 let audioCtx = null;
+
+// ── 字幕(ローカル whisper)────────────────────
+// 🔊で聞いている窓の音声を 6 秒チャンク(16kHz mono PCM)にして main へ送り、
+// ローカルの whisper.cpp サーバの結果を字幕ストリップに表示する。
+// 処理中に溜まった音は捨てず、返ってきた直後にまとめて送る
+let captionsOn = localStorage.getItem(LS_CAPTIONS) === "on";
+const captions = { slotId: null, proc: null, sink: null, accum: [], accumLen: 0, busy: false };
+const captionsBtn = document.getElementById("captions-btn");
+
+function captionStripFor(slotId) {
+  const root = grid.querySelector(`.slot[data-id="${slotId}"]`);
+  return root?.querySelector(".slot-caption") ?? null;
+}
+
+function detachCaptionTap() {
+  if (captions.proc) {
+    captions.proc.onaudioprocess = null;
+    try { captions.proc.disconnect(); } catch { }
+    try { captions.sink?.disconnect(); } catch { }
+  }
+  captions.proc = null;
+  captions.sink = null;
+  captions.slotId = null;
+  captions.accum = [];
+  captions.accumLen = 0;
+}
+
+function attachCaptionTap() {
+  detachCaptionTap();
+  const slot = slots.find(s => s.kind && s.audio?.listen);
+  if (!slot) return;
+  const m = tracker.meters.get(slot.id);
+  if (!m || !audioCtx) {
+    ensureMeters().then(() => attachCaptionTap()).catch(() => { });
+    return;
+  }
+  captions.slotId = slot.id;
+  captions.proc = audioCtx.createScriptProcessor(4096, 2, 1);
+  captions.sink = audioCtx.createGain();
+  captions.sink.gain.value = 0; // onaudioprocess を回すためのダミー出力(無音)
+  m.src.connect(captions.proc);
+  captions.proc.connect(captions.sink);
+  captions.sink.connect(audioCtx.destination);
+  const dec = Math.max(1, Math.round(audioCtx.sampleRate / 16000));
+  captions.proc.onaudioprocess = (e) => {
+    if (!captionsOn || !captions.proc) return;
+    const L = e.inputBuffer.getChannelData(0);
+    const R = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : L;
+    for (let i = 0; i < L.length; i += dec) {
+      let sum = 0, n = 0;
+      for (let j = 0; j < dec && i + j < L.length; j++) { sum += (L[i + j] + R[i + j]) / 2; n++; }
+      captions.accum.push(n ? sum / n : 0);
+      captions.accumLen++;
+    }
+    if (captions.accumLen >= 16000 * 6 && !captions.busy) sendCaptionChunk();
+  };
+  const strip = captionStripFor(slot.id);
+  if (strip) strip.hidden = false;
+  pushLayout(); // ストリップ分 stage が縮むのでビューを張り直す
+}
+
+function sendCaptionChunk() {
+  const slotId = captions.slotId;
+  if (!slotId) return;
+  // 長く溜まりすぎた場合は直近 12 秒だけ送る
+  const total = Math.min(captions.accumLen, 16000 * 12);
+  const pcm = new Int16Array(total);
+  const start = captions.accumLen - total;
+  for (let i = 0; i < total; i++) {
+    const v = Math.max(-1, Math.min(1, captions.accum[start + i] ?? 0));
+    pcm[i] = v < 0 ? v * 32768 : v * 32767;
+  }
+  captions.accum = [];
+  captions.accumLen = 0;
+  captions.busy = true;
+  window.multiview.captionChunk(slotId, pcm.buffer)
+    .catch(() => { })
+    .finally(() => {
+      captions.busy = false;
+      if (captionsOn && captions.accumLen >= 16000 * 6) sendCaptionChunk();
+    });
+}
+
+function setCaptions(on) {
+  captionsOn = on;
+  localStorage.setItem(LS_CAPTIONS, on ? "on" : "off");
+  captionsBtn.setAttribute("aria-pressed", String(on));
+  if (!on) {
+    detachCaptionTap();
+    for (const el of grid.querySelectorAll(".slot-caption")) el.hidden = true;
+    pushLayout();
+    return;
+  }
+  if (!desktop) { captionsOn = false; return; }
+  // 初回はエンジン(whisper.cpp+モデル)を自動取得する
+  captionsBtn.disabled = true;
+  toast("字幕エンジンを準備しています(初回は数百MBのダウンロード)…");
+  window.multiview.captionEngine?.()
+    .then((r) => {
+      if (!r?.ok) throw new Error(r?.error ?? "engine");
+      attachCaptionTap();
+      toast("字幕を開始しました(聞いている窓の音声を文字起こしします)");
+    })
+    .catch((e) => {
+      toast("字幕エンジンの準備に失敗しました: " + (e?.message ?? e));
+      setCaptions(false);
+    })
+    .finally(() => { captionsBtn.disabled = false; });
+}
+captionsBtn.addEventListener("click", () => setCaptions(!captionsOn));
+
+window.multiview.onCaptionText?.(({ slotId, text }) => {
+  const strip = captionStripFor(slotId);
+  if (!strip) return;
+  strip.textContent = text || "";
+  strip.hidden = !text;
+});
+window.multiview.onToast?.((message) => toast(message));
 
 async function ensureMeters() {
   const ids = await window.multiview.captureIds();
@@ -1310,6 +1431,8 @@ if (desktop) {
   });
   voiceBtn.hidden = false;
   voiceBtn.setAttribute("aria-pressed", String(voiceBoost));
+  captionsBtn.hidden = false;
+  if (captionsOn) setCaptions(true);
   loginBtn.hidden = false;
   document.getElementById("archive-btn").hidden = false;
   document.getElementById("sync-btn").hidden = false;

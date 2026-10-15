@@ -19,7 +19,7 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { WatchManager } from "../scripts/watch-core.mjs";
 import { startServer } from "../scripts/serve.mjs";
-import { ytRecentVideos, twRecentVideos, ytVideoStartTs } from "../scripts/watch-core.mjs";
+import { ytRecentVideos, twRecentVideos, ytVideoStartTs, setYoutubeCookieProvider } from "../scripts/watch-core.mjs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -724,6 +724,14 @@ async function setSlotsExternal(slots) {
     // 24 時間ごとにフィルタを更新
     setInterval(() => loadFilters(true).catch(() => { }), 24 * 60 * 60 * 1000);
     installAdblock(session.defaultSession);
+    // 監視(ライブ判定/アーカイブ取得)にもログイン Cookie を使う。
+    // メンバー限定の配信・動画は未ログインでは公開データに現れないため
+    setYoutubeCookieProvider(async () => {
+      try {
+        const cookies = await session.defaultSession.cookies.get({ url: "https://www.youtube.com" });
+        return cookies.map(c => `${c.name}=${c.value}`).join("; ") || null;
+      } catch { return null; }
+    });
     Menu.setApplicationMenu(null);
 
     createWindow("default");

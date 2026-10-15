@@ -32,13 +32,20 @@ export function parseWatchTarget(text) {
 }
 
 async function fetchWithTimeout(url, opts = {}, ms = 10000) {
-  // 早期脱出するストリーミング読みに備えて controller を応答にくっつける。
-  // reader.cancel() だけだと undici 内部の assert(!this.paused)(ソケット切断との
-  // レース)で主プロセスごと落ちることがあるため、脱出側は abort で潰してもらう
+  // YouTube への要求にはログイン Cookie を付ける(付けていたら)。
+  // メンバー限定の配信/動画は未ログインでは RSS・/streams・/live のどこにも
+  // 現れないため、監視を「ユーザーに見える世界」に合わせる
+  const headers = { ...opts.headers };
+  if (youtubeCookieProvider && /(^|\.)youtube\.com$/.test(new URL(url).hostname)) {
+    try {
+      const cookie = await youtubeCookieProvider();
+      if (cookie) headers.cookie = cookie;
+    } catch { /* Cookie なしで続行 */ }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    const res = await fetch(url, { ...opts, signal: controller.signal });
+    const res = await fetch(url, { ...opts, headers, signal: controller.signal });
     res.mvAbort = () => controller.abort();
     return res;
   } catch (e) {
@@ -46,6 +53,10 @@ async function fetchWithTimeout(url, opts = {}, ms = 10000) {
     throw e;
   }
 }
+
+// main 側(app 起動後)から設定される。session.defaultSession から Cookie 文字列を返す
+let youtubeCookieProvider = null;
+export function setYoutubeCookieProvider(fn) { youtubeCookieProvider = fn; }
 
 async function resolveChannelId(item, onItemChanged) {
   // handle はマルチバイト文字を含む可能性があるため URL エンコードして要求する
@@ -112,6 +123,35 @@ async function checkYouTube(item, onItemChanged) {
       return { live: null };
     }
   }
+  // ① /live ページ: 配信中ならその動画が最初の videoId として現れる。
+  // RSS は反映が遅く、配信予定枠が新規投稿で上位から押し出されると
+  // 上位4本の検知窓から外れるため、ここで確定させる
+  try {
+    const res = await fetchWithTimeout(`https://www.youtube.com/channel/${item.channelId}/live`, { headers: UA_HEADERS }, 15000);
+    if (res.ok && res.body) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let vid = null;
+      try {
+        // 最初の videoId はページ深部(~1.5MB 位置)にあるため上限は広めに取る
+        while (buf.length < 1_800_000) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const m = buf.match(/"videoId":"([\w-]{11})"/);
+          if (m) { vid = m[1]; break; }
+        }
+      } finally {
+        try { await reader.cancel(); } catch { /* 既に閉じている */ }
+        res.mvAbort?.();
+      }
+      if (vid) {
+        const st = await ytVideoState(vid);
+        if (st.live) return { live: true, videoId: vid };
+      }
+    }
+  } catch { /* RSS 経由で続行 */ }
   try {
     // アーカイブ一覧とキャッシュを共有した取得(重複叩きによる 404/500 を避ける)。
     // ライブ/予定枠は最新4本まで確認(重複投稿で枠が押し出されても検知できるように)。

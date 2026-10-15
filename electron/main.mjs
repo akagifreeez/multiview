@@ -1157,21 +1157,27 @@ async function setSlotsExternal(slots) {
             return JSON.stringify({ heads: heads.length, after });
           })()`);
           console.log(`probe-free: archive-panel: ${archTest} (heads=7・クリア後クリックで after≥1=リスナーが効いている が期待)`);
-          // 字幕: ビュー内(動画の下に重ねる表示)へ届くか
+          // 字幕: フルチェーン(SAPI音声チャンク → whisper サーバ → ビュー表示)
           await win.webContents.executeJavaScript(`(async () => {
             document.getElementById("captions-btn").click();
-            await new Promise(r => setTimeout(r, 1200));
+            await new Promise(r => setTimeout(r, 2500)); // prewarm(モデルロード)待ち
             return true;
           })()`);
-          // チャンク処理と同じ経路: ビューの webContents へ直接送る
-          managerFor(win).views.get("probe-a")?.webContents.send("mv:player-caption", "字幕の表示テストです。動画の下に重ねて出ます。");
-          await new Promise(r => setTimeout(r, 700));
+          const capText = await win.webContents.executeJavaScript(`(async () => {
+            const res = await fetch("/data/caption-test.wav");
+            const ab = await res.arrayBuffer();
+            await window.multiview.captionChunk("probe-a", ab.slice(44)); // WAVヘッダを外す
+            await new Promise(r => setTimeout(r, 2500)); // 文字起こし+表示待ち
+            return "chunk-sent";
+          })()`).catch((e) => "chunk-err: " + e.message);
           const capView = managerFor(win).views.get("probe-a");
-          const capText = capView && !capView.webContents.isDestroyed()
-            ? await capView.webContents.executeJavaScript(`(() => { const el = document.querySelector(".mv-caption"); return JSON.stringify({ hidden: el.hidden, text: el.textContent.slice(0, 24) }); })()`).catch((e) => "(read-error: " + e.message + ")")
+          const capRead = capView && !capView.webContents.isDestroyed()
+            ? await Promise.race([
+                capView.webContents.executeJavaScript(`(() => { const el = document.querySelector(".mv-caption"); return JSON.stringify({ hidden: el.hidden, text: el.textContent.slice(0, 40) }); })()`),
+                new Promise(r => setTimeout(() => r('"timeout"'), 3000)),
+              ]).catch((e) => "(err " + e.message + ")")
             : "(no-view)";
-          console.log(`probe-free: captions: ${capText} (hidden=false・text が入っている が期待)`);
-          await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
+          console.log(`probe-free: captions-e2e: ${capText} ${capRead} (「こんにちは」等が入っている が期待)`);
           await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
           // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
           const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);

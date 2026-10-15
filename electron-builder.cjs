@@ -16,6 +16,7 @@ module.exports = {
     "style.css",
     "electron/**",
     "scripts/**",
+    "data/watch.json",
     "!**/*.map",
   ],
   win: {

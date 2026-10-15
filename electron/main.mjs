@@ -36,7 +36,11 @@ process.on("unhandledRejection", (e) => {
 });
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WATCH_FILE = path.join(ROOT, "data", "watch.json");
+// インストール版(パッケージ)では本体は読み取り専用の app.asar 内にあるため、
+// 可変データ(監視リスト・広告フィルタのキャッシュ)は userData へ置く。
+// 開発版(npm run desktop)は従来どおりプロジェクトの data/ を使う
+const DATA_DIR = app.isPackaged ? app.getPath("userData") : path.join(ROOT, "data");
+const WATCH_FILE = path.join(DATA_DIR, "watch.json");
 // 固定(localStorage の永続先 origin がポートに依存するため)。例外的に
 // MULTIVIEW_PORT で変えられるのはテスト用(本番利用は必ず既定 8813)
 const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
@@ -74,7 +78,7 @@ const FILTER_SOURCES = [
   "https://easylist.to/easylist/easylist.txt",
   "https://raw.githubusercontent.com/k2jp/abp-japanese-filters/master/abpjf.txt",
 ];
-const FILTERS_DIR = path.join(ROOT, "data", "filters");
+const FILTERS_DIR = path.join(DATA_DIR, "filters");
 const FILTERS_MAX_AGE = 24 * 60 * 60 * 1000;
 const adblock = new AdblockEngine();
 let adblockReady = false;
@@ -720,6 +724,14 @@ async function setSlotsExternal(slots) {
     }
 
     await watch.load();
+    // インストール版の初回起動: 同梱の監視リストがあれば userData へ引き継ぐ
+    if (app.isPackaged) {
+      try {
+        await fs.access(WATCH_FILE);
+      } catch {
+        await fs.copyFile(path.join(ROOT, "data", "watch.json"), WATCH_FILE).catch(() => { });
+      }
+    }
     // EasyList のロードは背景で行う(初回は DL に数十秒かかるため、ブロックは後から効き始める)
     loadFilters().catch(() => { });
     // 24 時間ごとにフィルタを更新

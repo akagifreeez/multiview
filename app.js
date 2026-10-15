@@ -274,8 +274,8 @@ function setListen(targetSlot, on) {
   const volInput = root?.querySelector(".slot-vol");
   if (volInput) volInput.value = String(targetSlot.audio.volume);
   saveSlots();
-  // 字幕が ON なら、聞く窓が変わったのでタップ先を張り直す
-  if (captionsOn) attachCaptionTap();
+  // 字幕が ON なら新しい窓にもタップを張る(既にある分はそのまま)
+  if (captionsOn) attachCaptionTaps();
   // 🔊を押した窓の再生を確実に開始させる(YouTube はビューがミュートだと
   // 再生を開始しないため、player.html 経由で kick を送る)。
   // キャプチャが未確立なら即張って、音が鳴るまでの時間を最小化する
@@ -300,11 +300,12 @@ const tracker = { meters: new Map(), timer: null };
 let audioCtx = null;
 
 // ── 字幕(ローカル whisper)────────────────────
-// 🔊で聞いている窓の音声を 6 秒チャンク(16kHz mono PCM)にして main へ送り、
-// ローカルの whisper.cpp サーバの結果を字幕ストリップに表示する。
+// 開いている全ての窓の音声を 6 秒チャンク(16kHz mono PCM)にして main へ送り、
+// ローカルの whisper.cpp サーバの結果を窓ごとの字幕ストリップに表示する。
+// GPU は 1 チャンク約 0.3 秒なので複数窓同時でも踏んでもらえる。
 // 処理中に溜まった音は捨てず、返ってきた直後にまとめて送る
 let captionsOn = localStorage.getItem(LS_CAPTIONS) === "on";
-const captions = { slotId: null, proc: null, sink: null, accum: [], accumLen: 0, busy: false };
+const captions = new Map(); // slotId → { proc, sink, accum, accumLen, busy }
 const captionsBtn = document.getElementById("captions-btn");
 
 function captionStripFor(slotId) {
@@ -312,72 +313,86 @@ function captionStripFor(slotId) {
   return root?.querySelector(".slot-caption") ?? null;
 }
 
-function detachCaptionTap() {
-  if (captions.proc) {
-    captions.proc.onaudioprocess = null;
-    try { captions.proc.disconnect(); } catch { }
-    try { captions.sink?.disconnect(); } catch { }
+function detachCaptionTap(slotId) {
+  const st = captions.get(slotId);
+  if (!st) return;
+  if (st.proc) {
+    st.proc.onaudioprocess = null;
+    try { st.proc.disconnect(); } catch { }
+    try { st.sink?.disconnect(); } catch { }
   }
-  captions.proc = null;
-  captions.sink = null;
-  captions.slotId = null;
-  captions.accum = [];
-  captions.accumLen = 0;
+  captions.delete(slotId);
 }
 
-function attachCaptionTap() {
-  detachCaptionTap();
-  const slot = slots.find(s => s.kind && s.audio?.listen);
-  if (!slot) return;
+function attachCaptionTap(slot) {
+  detachCaptionTap(slot.id);
   const m = tracker.meters.get(slot.id);
-  if (!m || !audioCtx) {
-    ensureMeters().then(() => attachCaptionTap()).catch(() => { });
-    return;
-  }
-  captions.slotId = slot.id;
-  captions.proc = audioCtx.createScriptProcessor(4096, 2, 1);
-  captions.sink = audioCtx.createGain();
-  captions.sink.gain.value = 0; // onaudioprocess を回すためのダミー出力(無音)
-  m.src.connect(captions.proc);
-  captions.proc.connect(captions.sink);
-  captions.sink.connect(audioCtx.destination);
+  if (!m || !audioCtx) return false; // キャプチャ未確立。ensureMeters 後の再呼びで付く
+  const st = { proc: null, sink: null, accum: [], accumLen: 0, busy: false };
+  st.proc = audioCtx.createScriptProcessor(4096, 2, 1);
+  st.sink = audioCtx.createGain();
+  st.sink.gain.value = 0; // onaudioprocess を回すためのダミー出力(無音)
+  m.src.connect(st.proc);
+  st.proc.connect(st.sink);
+  st.sink.connect(audioCtx.destination);
   const dec = Math.max(1, Math.round(audioCtx.sampleRate / 16000));
-  captions.proc.onaudioprocess = (e) => {
-    if (!captionsOn || !captions.proc) return;
+  st.proc.onaudioprocess = (e) => {
+    if (!captionsOn) return;
+    const s = captions.get(slot.id);
+    if (!s) return;
+    // 窓が消されていたらタップも片付ける
+    if (!slots.find(x => x.id === slot.id)) { detachCaptionTap(slot.id); return; }
     const L = e.inputBuffer.getChannelData(0);
     const R = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : L;
     for (let i = 0; i < L.length; i += dec) {
       let sum = 0, n = 0;
       for (let j = 0; j < dec && i + j < L.length; j++) { sum += (L[i + j] + R[i + j]) / 2; n++; }
-      captions.accum.push(n ? sum / n : 0);
-      captions.accumLen++;
+      s.accum.push(n ? sum / n : 0);
+      s.accumLen++;
     }
-    if (captions.accumLen >= 16000 * 6 && !captions.busy) sendCaptionChunk();
+    if (s.accumLen >= 16000 * 6 && !s.busy) sendCaptionChunk(slot.id);
   };
+  captions.set(slot.id, st);
   const strip = captionStripFor(slot.id);
   if (strip) strip.hidden = false;
-  pushLayout(); // ストリップ分 stage が縮むのでビューを張り直す
+  return true;
 }
 
-function sendCaptionChunk() {
-  const slotId = captions.slotId;
-  if (!slotId) return;
+// 全ての窓にタップを張る(既にある分はそのまま)。消えた窓の分も片付ける
+function attachCaptionTaps() {
+  for (const s of slots) {
+    if (!s.kind || s._edit) continue;
+    if (!captions.has(s.id)) attachCaptionTap(s);
+  }
+  for (const id of [...captions.keys()]) {
+    if (!slots.find(s => s.id === id)) {
+      detachCaptionTap(id);
+      const strip = captionStripFor(id);
+      if (strip) { strip.hidden = true; strip.textContent = ""; }
+    }
+  }
+  pushLayout(); // ストリップの出入りで stage が縮むのでビューを張り直す
+}
+
+function sendCaptionChunk(slotId) {
+  const st = captions.get(slotId);
+  if (!st) return;
   // 長く溜まりすぎた場合は直近 12 秒だけ送る
-  const total = Math.min(captions.accumLen, 16000 * 12);
+  const total = Math.min(st.accumLen, 16000 * 12);
   const pcm = new Int16Array(total);
-  const start = captions.accumLen - total;
+  const start = st.accumLen - total;
   for (let i = 0; i < total; i++) {
-    const v = Math.max(-1, Math.min(1, captions.accum[start + i] ?? 0));
+    const v = Math.max(-1, Math.min(1, st.accum[start + i] ?? 0));
     pcm[i] = v < 0 ? v * 32768 : v * 32767;
   }
-  captions.accum = [];
-  captions.accumLen = 0;
-  captions.busy = true;
+  st.accum = [];
+  st.accumLen = 0;
+  st.busy = true;
   window.multiview.captionChunk(slotId, pcm.buffer)
     .catch(() => { })
     .finally(() => {
-      captions.busy = false;
-      if (captionsOn && captions.accumLen >= 16000 * 6) sendCaptionChunk();
+      st.busy = false;
+      if (captionsOn && st.accumLen >= 16000 * 6) sendCaptionChunk(slotId);
     });
 }
 
@@ -386,7 +401,7 @@ function setCaptions(on) {
   localStorage.setItem(LS_CAPTIONS, on ? "on" : "off");
   captionsBtn.setAttribute("aria-pressed", String(on));
   if (!on) {
-    detachCaptionTap();
+    for (const id of [...captions.keys()]) detachCaptionTap(id);
     for (const el of grid.querySelectorAll(".slot-caption")) el.hidden = true;
     pushLayout();
     return;
@@ -398,8 +413,8 @@ function setCaptions(on) {
   window.multiview.captionEngine?.()
     .then((r) => {
       if (!r?.ok) throw new Error(r?.error ?? "engine");
-      attachCaptionTap();
-      toast("字幕を開始しました(聞いている窓の音声を文字起こしします)");
+      attachCaptionTaps();
+      toast("字幕を開始しました(開いている全ての窓を文字起こしします)");
     })
     .catch((e) => {
       toast("字幕エンジンの準備に失敗しました: " + (e?.message ?? e));
@@ -1422,7 +1437,10 @@ if (desktop) {
   ensureMeters().catch(() => { });
   // ビューが新しく作られたらすぐキャプチャを張る(🔊押下から音が出るまでの遅延削減)
   window.multiview.onViewChanged?.(() => {
-    ensureMeters().then(() => syncOutputs()).catch(() => { });
+    ensureMeters().then(() => {
+      syncOutputs();
+      if (captionsOn) attachCaptionTaps(); // 新しい窓にも字幕タップを張る
+    }).catch(() => { });
   });
   // 動画クリック等で main がビューを前面化したら HTML 側の重なりも揃える
   window.multiview.onViewRaised?.((slotId) => {

@@ -633,8 +633,8 @@ function initArchivePanel() {
       const body = document.createElement("div");
       body.className = "arch-videos";
       listEl.append(body);
-      if (key !== last && listEl.querySelectorAll(".arch-channel.open").length) continue;
-      await fillVideos(body, ch);
+      // クリック展開のリスナーは全チャンネルに付ける(自動展開される1人だけに
+      // 付けると、他のヘッダを押しても何も起こらない)
       head.addEventListener("click", async () => {
         listEl.querySelectorAll(".arch-videos").forEach(v => { v.replaceChildren(); });
         listEl.querySelectorAll(".arch-channel").forEach(h => h.classList.remove("open"));
@@ -642,6 +642,8 @@ function initArchivePanel() {
         localStorage.setItem(LS_ARCHIVE, key);
         await fillVideos(body, ch);
       });
+      if (key !== last && listEl.querySelectorAll(".arch-channel.open").length) continue;
+      await fillVideos(body, ch);
     }
   }
 

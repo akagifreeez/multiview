@@ -909,6 +909,23 @@ async function setSlotsExternal(slots) {
           const chatUrl = cv && !cv.webContents.isDestroyed() ? cv.webContents.getURL() : "(none)";
           console.log(`probe-free: chat url=${chatUrl.slice(0, 90)} (twitch.tv/popout/kenki521/chat が期待)`);
           await win.webContents.executeJavaScript(`window.multiview.chatUnsubscribe("probe-a")`);
+          // アーカイブパネル: 自動展開されていないチャンネルのヘッダも押せるか
+          const archTest = await win.webContents.executeJavaScript(`(async () => {
+            document.getElementById("archive-btn").click();
+            await new Promise(r => setTimeout(r, 3500)); // render + 一覧取得
+            const heads = [...document.querySelectorAll(".arch-channel")];
+            const target = heads[1];
+            if (!target) { document.getElementById("archive-close").click(); return JSON.stringify({ heads: 0 }); }
+            const idx = heads.indexOf(target);
+            const bodies = [...document.querySelectorAll(".arch-videos")];
+            bodies[idx].replaceChildren(); // 未取得状態を作ってから押す
+            target.click();
+            await new Promise(r => setTimeout(r, 4000));
+            const after = bodies[idx].children.length;
+            document.getElementById("archive-close").click();
+            return JSON.stringify({ heads: heads.length, after });
+          })()`);
+          console.log(`probe-free: archive-panel: ${archTest} (heads=7・クリア後クリックで after≥1=リスナーが効いている が期待)`);
           // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
           const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);
           await new Promise(r => setTimeout(r, 1200));

@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("multiview", {
   captionChunk: (slotId, pcmBuffer) => ipcRenderer.invoke("mv:caption:chunk", slotId, pcmBuffer),
   captionEngine: () => ipcRenderer.invoke("mv:caption:engine"),
   captionPrewarm: () => ipcRenderer.invoke("mv:caption:prewarm"),
+  captionRepair: () => ipcRenderer.invoke("mv:caption:repair"),
   captionActive: (on) => ipcRenderer.send("mv:caption:active", on),
   onCaptionText: (cb) => ipcRenderer.on("mv:caption:text", (_e, d) => cb(d)),
   // main からの通知メッセージ(ダウンロード進捗など)

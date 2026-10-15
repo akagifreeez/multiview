@@ -555,7 +555,7 @@ ipcMain.handle("mv:player-state", (event, slotId) => {
 // whisper-server.exe(whisper.cpp CUDA ビルド)+ kotoba-whisper(日本語特化)を
 // 常駐させ、renderer から届いた 16kHz mono PCM チャンクを文字起こしして戻す。
 // エンジンが無い場合は初回有効化時に自動ダウンロードする
-const CAPTION_PORT = 9178;
+const CAPTION_PORT = 9178 + (APP_PORT - 8813); // テスト用ポートのときは字幕サーバもずらす
 const TOOLS_DIR = app.isPackaged ? path.join(app.getPath("userData"), "whisper") : path.join(ROOT, "tools", "whisper");
 const CAPTION_MODEL = path.join(TOOLS_DIR, "ggml-kotoba-whisper-v2.0-q5_0.bin");
 const CAPTION_ZIP_URL = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-win-cuda-12.4.0-x64.zip";
@@ -583,7 +583,11 @@ function ensureCaptionServer() {
   const exe = resolveCaptionExe();
   if (!exe || !existsSync(CAPTION_MODEL)) return null;
   if (captionSrv) return captionSrv;
-  captionSrv = spawn(exe, ["-m", CAPTION_MODEL, "--host", "127.0.0.1", "--port", String(CAPTION_PORT), "--language", "ja", "-t", "4"], {
+  captionSrv = spawn(exe, ["-m", CAPTION_MODEL, "--host", "127.0.0.1", "--port", String(CAPTION_PORT), "--language", "ja", "-t", "4",
+    // レイテンシ上限化: 雑音の多い実配信音声で温度フォールバック連鎖やビーム探索が
+    // 発動すると 1 チャンクの推論が数十秒になり、直列処理のサーバの待ち行列が
+    // 溢れて字幕が止まる。速度優先で打ち切りを固定する
+    "-nf", "-bs", "1", "-bo", "1"], {
     windowsHide: true, stdio: ["ignore", "pipe", "pipe"], cwd: path.dirname(exe),
   });
   captionSrv.stderr.on("data", (d) => console.error("[whisper]", String(d).trim().slice(0, 200)));
@@ -687,7 +691,9 @@ ipcMain.handle("mv:caption:chunk", async (event, slotId, abuf) => {
       method: "POST",
       headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
       body: Buffer.concat([head, wav, tail]),
-      signal: AbortSignal.timeout(120_000),
+      // チャンクは 12 秒以下の音声。応答がこれ以上掛かるなら諦めて次に進む
+      // (取り残された 1 チャンクで字幕全体が止まらないように)
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`whisper HTTP ${res.status}`);
     let text = (await res.text()).trim();
@@ -725,6 +731,27 @@ ipcMain.handle("mv:caption:prewarm", async () => {
   } catch (e) {
     return { error: e.message };
   }
+});
+
+// 字幕ONのとき、字幕表示に対応していない古い player.html のビュー(アプリ更新前に
+// 作られたもの)を一回だけ再読み込みする。ビューは作り直されない限り古いページの
+// ままなので、これをしないと字幕がどこにも表示されない
+ipcMain.handle("mv:caption:repair", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return { ok: false };
+  const m = managerFor(win);
+  let reloaded = 0;
+  for (const [, view] of m.views) {
+    if (view.webContents.isDestroyed()) continue;
+    try {
+      const ok = await Promise.race([
+        view.webContents.executeJavaScript(`!!(window.playerBridge && window.playerBridge.onCaption)`),
+        new Promise(r => setTimeout(() => r(false), 1500)),
+      ]);
+      if (!ok) { view.webContents.reload(); reloaded++; }
+    } catch { }
+  }
+  return { ok: true, reloaded };
 });
 
 // 字幕ONの間、Twitch プレイヤーが負荷で一時停止したまま放置されないよう
@@ -1007,6 +1034,13 @@ async function setSlotsExternal(slots) {
     // デバッグ用: --probe-free で自由配置(矩形配置/ドラッグ中のビュー非表示/前面化)を実走して終了。
     // 専用プロファイル probefree を使うため既存の localStorage には触れない
     if (argv.includes("--probe-free")) {
+      // 字幕テスト用: ライブ配信中の動画を実音声として使う
+      let liveVid = "dQw4w9WgXcQ";
+      try {
+        const lc = await fetch(`http://127.0.0.1:${APP_PORT}/api/live-check`).then(r => r.json());
+        const live = (lc.items ?? []).find(i => i.kind === "youtube" && i.live === true && i.videoId);
+        if (live) liveVid = live.videoId;
+      } catch { }
       const win = createWindow("probefree", { throttle: false });
       // 実行中にユーザーのクリックを奪わないようにする。画面外へ移すと
       // コンポジッタが止まって rAF(pushLayout)が流れないため、画面内のまま
@@ -1014,11 +1048,12 @@ async function setSlotsExternal(slots) {
       win.setIgnoreMouseEvents(true);
       const seed = `(() => {
         localStorage.setItem("multiview.probefree.slots.v2", JSON.stringify([
-          { id: "probe-a", kind: "youtube", videoId: "dQw4w9WgXcQ", audio: { volume: 100, listen: false }, rect: { x: 40, y: 40, w: 640, h: 394 } },
+          { id: "probe-a", kind: "youtube", videoId: "${liveVid}", audio: { volume: 100, listen: false }, rect: { x: 40, y: 40, w: 640, h: 394 } },
           { id: "probe-b", kind: "twitch", channel: "shirone", audio: { volume: 100, listen: false }, rect: { x: 720, y: 40, w: 640, h: 394 } },
         ]));
         localStorage.setItem("multiview.probefree.freelayout", "1");
-        localStorage.setItem("multiview.probefree.captions", "off"); // 字幕テストは決定論的に ON する
+        localStorage.setItem("multiview.probefree.captions", "off");
+        localStorage.setItem("multiview.debug", "1"); // 字幕テストは決定論的に ON する
       })()`;
       win.webContents.once("did-finish-load", async () => {
         try {
@@ -1157,27 +1192,31 @@ async function setSlotsExternal(slots) {
             return JSON.stringify({ heads: heads.length, after });
           })()`);
           console.log(`probe-free: archive-panel: ${archTest} (heads=7・クリア後クリックで after≥1=リスナーが効いている が期待)`);
-          // 字幕: フルチェーン(SAPI音声チャンク → whisper サーバ → ビュー表示)
+          // 字幕: フルチェーン(ライブ配信の実音声 → whisper → ビュー内字幕)
           await win.webContents.executeJavaScript(`(async () => {
             document.getElementById("captions-btn").click();
-            await new Promise(r => setTimeout(r, 2500)); // prewarm(モデルロード)待ち
             return true;
           })()`);
-          const capText = await win.webContents.executeJavaScript(`(async () => {
-            const res = await fetch("/data/caption-test.wav");
-            const ab = await res.arrayBuffer();
-            await window.multiview.captionChunk("probe-a", ab.slice(44)); // WAVヘッダを外す
-            await new Promise(r => setTimeout(r, 2500)); // 文字起こし+表示待ち
-            return "chunk-sent";
-          })()`).catch((e) => "chunk-err: " + e.message);
+          console.log(`probe-free: captions: 実音声で 30 秒待機(チャンク→文字起こし→表示)…`);
+          await new Promise(r => setTimeout(r, 30000));
           const capView = managerFor(win).views.get("probe-a");
           const capRead = capView && !capView.webContents.isDestroyed()
             ? await Promise.race([
-                capView.webContents.executeJavaScript(`(() => { const el = document.querySelector(".mv-caption"); return JSON.stringify({ hidden: el.hidden, text: el.textContent.slice(0, 40) }); })()`),
+                capView.webContents.executeJavaScript(`(() => { const el = document.querySelector(".mv-caption"); return JSON.stringify({ hidden: el.hidden, text: (el.textContent || "").slice(0, 60) }); })()`),
                 new Promise(r => setTimeout(() => r('"timeout"'), 3000)),
               ]).catch((e) => "(err " + e.message + ")")
             : "(no-view)";
-          console.log(`probe-free: captions-e2e: ${capText} ${capRead} (「こんにちは」等が入っている が期待)`);
+          console.log(`probe-free: captions-e2e: ${capRead} (実音声の文字起こしが入っていれば成功)`);
+          // デバッグ: サーバの状態と 9178 の応答性
+          const srvInfo = { pid: captionSrv?.pid ?? null, exitCode: captionSrv?.exitCode ?? null, killed: captionSrv?.killed ?? null };
+          let probeHttp = "no-response";
+          try {
+            probeHttp = await Promise.race([
+              fetch(`http://127.0.0.1:${CAPTION_PORT}/`).then(x => "HTTP " + x.status),
+              new Promise(r => setTimeout(() => r("hang(3s)"), 3000)),
+            ]);
+          } catch { probeHttp = "refused"; }
+          console.log(`probe-free: caption-server: ${JSON.stringify(srvInfo)} 9178=${probeHttp}`);
           await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
           // ── 別ウィンドウ(+ウィンドウ相当)でも自由配置が働くか ──
           const nw = await win.webContents.executeJavaScript(`window.multiview.newWindow()`);

@@ -322,8 +322,12 @@ function detachCaptionTap(slotId) {
 function attachCaptionTap(slot) {
   detachCaptionTap(slot.id);
   const m = tracker.meters.get(slot.id);
-  if (!m || !audioCtx) return false; // キャプチャ未確立。ensureMeters 後の再呼びで付く
-  const st = { proc: null, sink: null, accum: [], accumLen: 0, busy: false };
+  if (!m || !audioCtx) {
+    if (localStorage.getItem("multiview.debug") === "1") console.log("[cap] attach skip (meters未確立):", slot.id);
+    return false; // キャプチャ未確立。ensureMeters 後の再呼びで付く
+  }
+  const capDbg = localStorage.getItem("multiview.debug") === "1";
+  const st = { proc: null, sink: null, accum: [], accumLen: 0, busy: false, tick: 0 };
   st.proc = audioCtx.createScriptProcessor(4096, 2, 1);
   st.sink = audioCtx.createGain();
   st.sink.gain.value = 0; // onaudioprocess を回すためのダミー出力(無音)
@@ -339,6 +343,14 @@ function attachCaptionTap(slot) {
     if (!slots.find(x => x.id === slot.id)) { detachCaptionTap(slot.id); return; }
     const L = e.inputBuffer.getChannelData(0);
     const R = e.inputBuffer.numberOfChannels > 1 ? e.inputBuffer.getChannelData(1) : L;
+    if (capDbg) {
+      st.tick = (st.tick ?? 0) + 1;
+      if (st.tick === 1 || st.tick % 48 === 0) {
+        let mx = 0;
+        for (let i = 0; i < L.length; i += 8) mx = Math.max(mx, Math.abs(L[i]));
+        console.log("[cap] tick", slot.id, "n=" + st.tick, "level", mx.toFixed(3), "accum", s.accumLen);
+      }
+    }
     for (let i = 0; i < L.length; i += dec) {
       let sum = 0, n = 0;
       for (let j = 0; j < dec && i + j < L.length; j++) { sum += (L[i + j] + R[i + j]) / 2; n++; }
@@ -365,8 +377,6 @@ function attachCaptionTaps() {
 function sendCaptionChunk(slotId) {
   const st = captions.get(slotId);
   if (!st) return;
-  // 切り分け用: 推論への送信だけ止める(タップ自体の影響を測る)
-  if (process.env.MULTIVIEW_CAPTION_NOSEND) { st.accum = []; st.accumLen = 0; return; }
   // 長く溜まりすぎた場合は直近 12 秒だけ送る
   const total = Math.min(st.accumLen, 16000 * 12);
   const pcm = new Int16Array(total);
@@ -378,8 +388,11 @@ function sendCaptionChunk(slotId) {
   st.accum = [];
   st.accumLen = 0;
   st.busy = true;
+  // デバッグ: localStorage の multiview.debug=1 で字幕の送受信をコンソールに出す
+  const dbg = localStorage.getItem("multiview.debug") === "1";
   window.multiview.captionChunk(slotId, pcm.buffer)
-    .catch(() => { })
+    .then((r) => { if (dbg) console.log("[cap] chunk ok:", slotId, JSON.stringify(r)); })
+    .catch((e) => { if (dbg) console.log("[cap] chunk err:", slotId, e?.message ?? e); })
     .finally(() => {
       st.busy = false;
       if (captionsOn && st.accumLen >= 16000 * 6) sendCaptionChunk(slotId);
@@ -405,8 +418,13 @@ function setCaptions(on) {
     .then(() => window.multiview.captionPrewarm?.())
     .then((r) => {
       if (!r?.ok) throw new Error(r?.error ?? "engine");
-      attachCaptionTaps();
-      toast("字幕を開始しました(開いている全ての窓を文字起こしします)");
+      // 古い player.html のビュー(字幕対応が無い)は一回だけ再読み込みする
+      return window.multiview.captionRepair?.().then(() => {
+        attachCaptionTaps();
+        // 再読み込み直後のビューにもタップを張る
+        setTimeout(() => { if (captionsOn) attachCaptionTaps(); }, 3000);
+        toast("字幕を開始しました(開いている全ての窓を文字起こしします)");
+      });
     })
     .catch((e) => {
       toast("字幕エンジンの準備に失敗しました: " + (e?.message ?? e));

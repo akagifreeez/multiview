@@ -172,7 +172,15 @@ async function checkYouTube(item, onItemChanged) {
         upcomingVideoId = entry.videoId;
       }
     }
-    if (upcomingStartTs) return { live: false, upcoming: true, startTs: upcomingStartTs, videoId: upcomingVideoId };
+    // 予定枠は /streams から全件列挙する(複数枠対応・RSS 上位から押し出されても出る)。
+    // RSS 経由で precise な開始時刻が取れていればそちらを主情報にする
+    const upcomings = await ytUpcomingStreams(item.channelId).catch(() => []);
+    if (upcomingStartTs) {
+      return { live: false, upcoming: true, startTs: upcomingStartTs, videoId: upcomingVideoId, upcomings };
+    }
+    if (upcomings.length) {
+      return { live: false, upcoming: true, videoId: upcomings[0].videoId, upcomings };
+    }
     return { live: false };
   } catch {
     return { live: null };
@@ -200,6 +208,45 @@ async function checkTwitch(item) {
 const rssCache = new Map(); // channelId → { at, entries }(ライブチェック用・RSS形式)
 const videosTabCache = new Map(); // channelId → { at, entries }(アーカイブ一覧用・動画タブ形式)
 const startTsCache = new Map(); // videoId → epoch seconds
+
+// /streams ページから配信予定(待機枠)を全件列挙する。予定バッジは
+// animationActivationTargetId に自分の videoId を持っているのでそれで直接ペアにする
+// (セグメント近似だと近傍の通常動画を誤検出する)。開始時刻は epoch でなく
+// ページ表示(「10/17(金) 21:00」等)のまま返す
+export async function ytUpcomingStreams(channelId) {
+  const key = `up:${channelId}`;
+  const cached = videosTabCache.get(key);
+  if (cached && Date.now() - cached.at < 60_000) return cached.entries;
+  const res = await fetchWithTimeout(`https://www.youtube.com/channel/${channelId}/streams`, { headers: UA_HEADERS }, 20000);
+  if (!res.ok || !res.body) return [];
+  const text = await res.text();
+  // バッジ → videoId
+  const ids = [...text.matchAll(/"text":"配信予定","badgeStyle":"[^"]*","animationActivationTargetId":"([\w-]{11})"/g)]
+    .map(m => m[1]);
+  // 各動画のタイトル/日付表示はサムネの区間から取る
+  const thumbs = [...text.matchAll(/"url":"[^"]*\/vi\/([\w-]{11})\//g)];
+  const list = [];
+  const seen = new Set();
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    // タイトル/日付は「その動画の最後のサムネ」から次のサムネまでの区間にある
+    // (最初のサムネの区間は別解像度のサムネまでで途切れる)
+    let idx = -1;
+    for (let i = thumbs.length - 1; i >= 0; i--) {
+      if (thumbs[i][1] === id) { idx = i; break; }
+    }
+    const seg = idx >= 0
+      ? text.slice(thumbs[idx].index, thumbs[idx + 1]?.index ?? thumbs[idx].index + 12000)
+      : "";
+    const title = seg.match(/"content":"([^"]{10,300})"/)?.[1];
+    const dateText = seg.match(/"text":"(\d{1,2}\/\d{1,2}[^"]*)"/)?.[1]
+      ?? seg.match(/"text":"(\d{4}\/\d{1,2}\/\d{1,2}[^"]*)"/)?.[1] ?? "";
+    list.push({ videoId: id, title: title ?? "", dateText });
+  }
+  videosTabCache.set(key, { at: Date.now(), entries: list });
+  return list;
+}
 
 // チャンネル RSS の取得(ライブチェックとアーカイブ一覧の共有キャッシュ・5分)。
 // YouTube は同一 URL を短時間に重複して叩くと 404/500 を返すことがあるため、

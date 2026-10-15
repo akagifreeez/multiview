@@ -526,6 +526,11 @@ html.desktop body.arranging .slot:not(.arranging-slot) .slot-stage::after {
   border-bottom: 1px solid var(--separator);
 }
 
+/* 複数の配信予定枠のサブ行(少し字下げして主行と区別) */
+.watch-item-sub {
+  padding: 6px 2px 6px 16px;
+}
+
 .watch-empty {
   padding: 16px 2px;
   font-size: 13px;

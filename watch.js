@@ -117,6 +117,31 @@
 
       li.append(dot, name, open, del);
       listEl.append(li);
+
+      // 複数の配信予定枠(待機枠)があればサブ行として全件出す
+      for (const up of (item.upcomings ?? []).slice(0, 5)) {
+        if (item.upcoming && item.videoId === up.videoId && item.startTs) continue; // 主行と同じ枠は省く
+        const sub = document.createElement("li");
+        sub.className = "watch-item watch-item-sub";
+        const subDot = document.createElement("span");
+        subDot.className = "watch-dot upcoming";
+        const subName = document.createElement("span");
+        subName.className = "watch-name";
+        subName.textContent = `${item.label} — ${up.title || "配信予定"}${up.dateText ? ` (${up.dateText})` : ""}`;
+        const subOpen = document.createElement("button");
+        subOpen.className = "btn btn-secondary btn-small";
+        subOpen.textContent = "開く";
+        subOpen.title = "待機枠を開く(配信開始時に再生に切り替わります)";
+        subOpen.addEventListener("click", () => {
+          if (item.kind !== "youtube" || !/^[\w-]{11}$/.test(up.videoId)) return;
+          window.dispatchEvent(new CustomEvent("multiview:open-live", {
+            detail: { source: { kind: "youtube", videoId: up.videoId, wait: true } },
+          }));
+          toast(`${item.label} の待機枠を開きました`);
+        });
+        sub.append(subDot, subName, subOpen);
+        listEl.append(sub);
+      }
     }
   }
 

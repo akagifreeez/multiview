@@ -196,15 +196,23 @@ export async function ytRecentVideos(channelId) {
     const res = await fetchWithTimeout(`https://www.youtube.com/channel/${channelId}/videos`, { headers: UA_HEADERS }, 20000);
     if (res.ok && res.body) {
       const text = await res.text();
-      // サムネ URL の videoId → 直後に長さバッジ(text=分:秒)→ メタデータにタイトル(content)
-      const re = /"url":"[^"]*\/vi\/([\w-]{11})\/[\s\S]{0,1500}?"text":"(\d+:[\d:]+)"[\s\S]{0,5000}?"content":"([^"]{10,300})"/g;
+      // サムネ(動画1枠につき複数解像度がある)から「次のサムネまで」の区間に
+      // その動画の長さバッジ・タイトル・バッジが入る。区間単位で解析する。
+      // メンバー限定動画は長さバッジを持つまま一覧に現れるが、同じ区間に
+      // BADGE_MEMBERS_ONLY が入るので区別できる(未加入だと再生不可なので除外)
+      const thumbs = [...text.matchAll(/"url":"[^"]*\/vi\/([\w-]{11})\//g)];
       const list = [];
       const seen = new Set();
-      let m;
-      while ((m = re.exec(text)) && list.length < 15) {
-        if (seen.has(m[1])) continue;
-        seen.add(m[1]);
-        list.push({ videoId: m[1], duration: m[2], title: m[3] });
+      for (let i = 0; i < thumbs.length && list.length < 15; i++) {
+        const id = thumbs[i][1];
+        if (seen.has(id)) continue;
+        const seg = text.slice(thumbs[i].index, thumbs[i + 1]?.index ?? thumbs[i].index + 12000);
+        const dur = seg.match(/"text":"(\d+:[\d:]+)"/);
+        const title = seg.match(/"content":"([^"]{10,300})"/);
+        if (!dur || !title) continue;
+        seen.add(id);
+        if (seg.includes("BADGE_MEMBERS_ONLY")) continue;
+        list.push({ videoId: id, duration: dur[1], title: title[1] });
       }
       if (list.length) entries = list;
     }
@@ -213,6 +221,26 @@ export async function ytRecentVideos(channelId) {
     entries = await fetchChannelRss(channelId).catch(() => []);
   }
   videosTabCache.set(channelId, { at: Date.now(), entries });
+  return entries;
+}
+
+// Twitch のアーカイブ(VOD)一覧。ライブ判定と同じ Client-Id で GQL の ad-hoc クエリ
+export async function twRecentVideos(channel) {
+  const key = `tw:${channel}`;
+  const cached = videosTabCache.get(key);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.entries;
+  const res = await fetchWithTimeout("https://gql.twitch.tv/gql", {
+    method: "POST",
+    headers: { ...UA_HEADERS, "Client-Id": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: `query($login: String!) { user(login: $login) { videos(first: 15, type: ARCHIVE) { edges { node { id title publishedAt lengthSeconds } } } } }`,
+      variables: { login: channel },
+    }),
+  }, 15000);
+  const data = await res.json();
+  const edges = data?.data?.user?.videos?.edges ?? [];
+  const entries = edges.map(e => ({ videoId: String(e.node.id), title: e.node.title, published: e.node.publishedAt }));
+  videosTabCache.set(key, { at: Date.now(), entries });
   return entries;
 }
 

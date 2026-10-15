@@ -596,8 +596,11 @@ function renderSlot(slot) {
 
 const LS_ARCHIVE = `multiview.${PROFILE}.archiveChannel`;
 
-function openArchiveSlot(videoId) {
-  const slot = { id: crypto.randomUUID(), kind: "youtube", videoId, audio: { volume: 100, listen: false } };
+function openArchiveSlot(source) {
+  // Twitch のアーカイブ(VOD)と YouTube の動画でスロットの形が違う
+  const slot = source.kind === "twitch"
+    ? { id: crypto.randomUUID(), kind: "twitch", video: source.videoId, audio: { volume: 100, listen: false } }
+    : { id: crypto.randomUUID(), kind: "youtube", videoId: source.videoId, audio: { volume: 100, listen: false } };
   slots.push(slot);
   saveSlots();
   grid.append(renderSlot(slot));
@@ -612,37 +615,40 @@ function initArchivePanel() {
 
   async function render() {
     const watchData = await window.multiview.watchList();
-    const channels = (watchData.list ?? []).filter(w => w.kind === "youtube" && w.channelId);
+    // YouTube チャンネルに加えて Twitch(アーカイブ=VOD)も出す
+    const channels = (watchData.list ?? []).filter(w =>
+      (w.kind === "youtube" && w.channelId) || (w.kind === "twitch" && w.channel));
     if (!channels.length) {
-      listEl.replaceChildren(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "監視中の YouTube チャンネルがありません。" }));
+      listEl.replaceChildren(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "監視中のチャンネルがありません。" }));
       return;
     }
     const last = localStorage.getItem(LS_ARCHIVE);
     listEl.replaceChildren();
     for (const ch of channels) {
+      const key = ch.kind === "twitch" ? ch.channel : ch.channelId;
       const head = document.createElement("button");
-      head.className = "arch-channel" + (ch.channelId === last ? " open" : "");
-      head.textContent = (ch.label ?? ch.channelId) + " ▸";
+      head.className = "arch-channel" + (key === last ? " open" : "");
+      head.textContent = (ch.label ?? key) + " ▸";
       listEl.append(head);
       const body = document.createElement("div");
       body.className = "arch-videos";
       listEl.append(body);
-      if (ch.channelId !== last && listEl.querySelectorAll(".arch-channel.open").length) continue;
-      await fillVideos(body, ch.channelId);
+      if (key !== last && listEl.querySelectorAll(".arch-channel.open").length) continue;
+      await fillVideos(body, ch);
       head.addEventListener("click", async () => {
         listEl.querySelectorAll(".arch-videos").forEach(v => { v.replaceChildren(); });
         listEl.querySelectorAll(".arch-channel").forEach(h => h.classList.remove("open"));
         head.classList.add("open");
-        localStorage.setItem(LS_ARCHIVE, ch.channelId);
-        await fillVideos(body, ch.channelId);
+        localStorage.setItem(LS_ARCHIVE, key);
+        await fillVideos(body, ch);
       });
     }
   }
 
-  async function fillVideos(body, channelId) {
+  async function fillVideos(body, ch) {
     body.append(Object.assign(document.createElement("p"), { className: "watch-empty", textContent: "読み込み中…" }));
     try {
-      const vids = await window.multiview.archiveList(channelId);
+      const vids = await window.multiview.archiveList(ch);
       body.replaceChildren();
       for (const v of vids) {
         const row = document.createElement("div");
@@ -661,10 +667,13 @@ function initArchivePanel() {
         open.className = "btn btn-secondary btn-small";
         open.textContent = "開く";
         open.addEventListener("click", async () => {
-          const slot = openArchiveSlot(v.videoId);
-          const ts = await window.multiview.videoStartTs(v.videoId);
-          if (ts) { slot.syncStartTs = ts; saveSlots(); }
-          toast("アーカイブを開きました" + (ts ? `(配信開始 ${new Date(ts * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })})` : ""));
+          const slot = openArchiveSlot({ kind: ch.kind, videoId: v.videoId });
+          if (slot.kind === "youtube") {
+            // 配信開始時刻は時間同期(YouTube 窓)用。Twitch VOD は対象外
+            const ts = await window.multiview.videoStartTs(v.videoId);
+            if (ts) { slot.syncStartTs = ts; saveSlots(); }
+          }
+          toast("アーカイブを開きました");
         });
         row.append(meta, open);
         body.append(row);

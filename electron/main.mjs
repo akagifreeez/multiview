@@ -19,7 +19,7 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { WatchManager } from "../scripts/watch-core.mjs";
 import { startServer } from "../scripts/serve.mjs";
-import { ytRecentVideos, ytVideoStartTs } from "../scripts/watch-core.mjs";
+import { ytRecentVideos, twRecentVideos, ytVideoStartTs } from "../scripts/watch-core.mjs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -531,7 +531,7 @@ ipcMain.handle("mv:capture-ids", (event) => {
 });
 
 // アーカイブ閲覧・時間同期
-ipcMain.handle("mv:archive-list", (_e, channelId) => ytRecentVideos(channelId));
+ipcMain.handle("mv:archive-list", (_e, ch) => ch?.kind === "twitch" ? twRecentVideos(ch.channel) : ytRecentVideos(ch?.channelId));
 ipcMain.handle("mv:video-start-ts", (_e, videoId) => ytVideoStartTs(videoId));
 ipcMain.handle("mv:player-state", (event, slotId) => {
   const win = BrowserWindow.fromWebContents(event.sender);

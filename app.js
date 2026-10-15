@@ -365,6 +365,8 @@ function attachCaptionTaps() {
 function sendCaptionChunk(slotId) {
   const st = captions.get(slotId);
   if (!st) return;
+  // 切り分け用: 推論への送信だけ止める(タップ自体の影響を測る)
+  if (process.env.MULTIVIEW_CAPTION_NOSEND) { st.accum = []; st.accumLen = 0; return; }
   // 長く溜まりすぎた場合は直近 12 秒だけ送る
   const total = Math.min(st.accumLen, 16000 * 12);
   const pcm = new Int16Array(total);
@@ -390,13 +392,17 @@ function setCaptions(on) {
   captionsBtn.setAttribute("aria-pressed", String(on));
   if (!on) {
     for (const id of [...captions.keys()]) detachCaptionTap(id);
+    window.multiview.captionActive?.(false);
     return;
   }
   if (!desktop) { captionsOn = false; return; }
-  // 初回はエンジン(whisper.cpp+モデル)を自動取得する
+  window.multiview.captionActive?.(true);
+  // 初回はエンジン(whisper.cpp+モデル)を自動取得し、サーバの準備(モデルロード)が
+  // 整ってからタップを張る。重いロードを再生中の途中に掛けないため
   captionsBtn.disabled = true;
   toast("字幕エンジンを準備しています(初回は数百MBのダウンロード)…");
   window.multiview.captionEngine?.()
+    .then(() => window.multiview.captionPrewarm?.())
     .then((r) => {
       if (!r?.ok) throw new Error(r?.error ?? "engine");
       attachCaptionTaps();

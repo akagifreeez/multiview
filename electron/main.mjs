@@ -701,6 +701,55 @@ ipcMain.handle("mv:caption:chunk", async (event, slotId, abuf) => {
   }
 });
 
+// サーバが要求に応答できるようになるまで待つ(モデルロード中は接続拒否になる)
+function waitForCaptionServer(timeoutMs = 40000) {
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    const ping = async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${CAPTION_PORT}/`, { signal: AbortSignal.timeout(1500) });
+        if (res.status < 500) return resolve(true);
+      } catch { }
+      if (Date.now() - t0 > timeoutMs) return resolve(false);
+      setTimeout(ping, 500);
+    };
+    ping();
+  });
+}
+
+ipcMain.handle("mv:caption:prewarm", async () => {
+  try {
+    if (!ensureCaptionServer()) return { error: "engine-missing" };
+    const ready = await waitForCaptionServer();
+    return ready ? { ok: true } : { error: "server-timeout" };
+  } catch (e) {
+    return { error: e.message };
+  }
+});
+
+// 字幕ONの間、Twitch プレイヤーが負荷で一時停止したまま放置されないよう
+// 5 秒ごとに paused を見て自動再生する(モデルロード/推論スパイクの揺り戻し対策)
+let captionActive = false;
+ipcMain.on("mv:caption:active", (_e, on) => { captionActive = !!on; });
+setInterval(() => {
+  if (!captionActive) return;
+  for (const [, w] of wins) {
+    if (w.isDestroyed()) continue;
+    const m = managerFor(w);
+    for (const [slotId, view] of m.views) {
+      if (view.webContents.isDestroyed()) continue;
+      if (!/kind=twitch/.test(view.webContents.getURL())) continue;
+      for (const f of view.webContents.mainFrame.framesInSubtree) {
+        if (!/twitch\.tv/.test(f.url)) continue;
+        Promise.race([
+          f.executeJavaScript(`(() => { const v = document.querySelector("video"); if (v && v.paused && v.readyState >= 2) v.play().catch(() => {}); return true; })()`),
+          new Promise(r => setTimeout(() => r("timeout"), 2000)),
+        ]).catch(() => { });
+      }
+    }
+  }
+}, 5000);
+
 app.on("before-quit", () => {
   try { captionSrv?.kill(); } catch { }
 });
@@ -1206,6 +1255,73 @@ async function setSlotsExternal(slots) {
         app.exit(0);
       });
     }
+
+  // デバッグ用: --probe-tc で「字幕ONが Twitch 再生を止めるか」を計測して終了
+  // (ライブチャンネルは環境変数 TWITCH_CHANNEL で指定・既定 fps_shaka)
+  if (argv.includes("--probe-tc")) {
+    const live = process.env.TWITCH_CHANNEL || "fps_shaka";
+    const win = createWindow("probefree", { throttle: false });
+    win.setIgnoreMouseEvents(true);
+    const seed = `(() => {
+      localStorage.setItem("multiview.probefree.slots.v2", JSON.stringify([
+        { id: "tc-1", kind: "twitch", channel: "${live}", audio: { volume: 100, listen: false }, rect: { x: 40, y: 40, w: 700, h: 430 } },
+      ]));
+      localStorage.setItem("multiview.probefree.freelayout", "0");
+      localStorage.setItem("multiview.probefree.captions", "off");
+    })()`;
+    win.webContents.once("did-finish-load", async () => {
+      try {
+        await win.webContents.executeJavaScript(seed);
+        win.webContents.reload();
+        // ビューが出来るまで待つ(最大 20 秒)
+        let view = null;
+        for (let i = 0; i < 40 && !view; i++) {
+          view = managerFor(win).views.get("tc-1");
+          if (!view) await new Promise(r => setTimeout(r, 500));
+        }
+        if (!view) throw new Error("view not created");
+        await new Promise(r => setTimeout(r, 4000)); // ストリームの描画開始待ち
+        const videoState = async () => {
+          for (const f of view.webContents.mainFrame.framesInSubtree) {
+            if (!/twitch\.tv/.test(f.url)) continue;
+            try {
+              return await Promise.race([
+                f.executeJavaScript(`(() => {
+                  const v = document.querySelector("video");
+                  return v ? JSON.stringify({ t: Math.round(v.currentTime * 10) / 10, paused: v.paused, rs: v.readyState, w: v.videoWidth }) : "no-video";
+                })()`),
+                new Promise(r => setTimeout(() => r("timeout"), 3000)),
+              ]);
+            } catch { }
+          }
+          return "no-frame";
+        };
+        // フェーズ1: 字幕 OFF
+        const a1 = await videoState();
+        await new Promise(r => setTimeout(r, 12000));
+        const a2 = await videoState();
+        // フェーズ2: 字幕 ON(サーバ起動スパイクを切り分けるため、ON後まず20秒待つ)
+        await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
+        console.log(`probe-tc: 字幕ON(サーバ起動ウォームアップ 20 秒待ち)…`);
+        await new Promise(r => setTimeout(r, 20000));
+        const b1 = await videoState();
+        await new Promise(r => setTimeout(r, 12000));
+        const b2 = await videoState();
+        const delta = (x, y) => {
+          try {
+            const p = JSON.parse(x), q = JSON.parse(y);
+            return (Math.round((q.t - p.t) * 10) / 10) + "s (paused=" + q.paused + " rs=" + q.rs + ")";
+          } catch { return x + "→" + y; }
+        };
+        console.log(`probe-tc: 字幕OFF 12秒間の進行: ${delta(a1, a2)} [${a1}→${a2}]`);
+        console.log(`probe-tc: 字幕ON  12秒間の進行: ${delta(b1, b2)} [${b1}→${b2}]`);
+        await win.webContents.executeJavaScript(`document.getElementById("captions-btn").click()`);
+      } catch (e) {
+        console.error("probe-tc error:", e.message);
+      }
+      app.exit(0);
+    });
+  }
 
     // デバッグ用: --probe-auto で「ミュート窓の実流が分析に届くか」を2窓で実測して終了
     if (argv.includes("--probe-auto")) {

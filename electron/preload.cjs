@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld("multiview", {
   // 字幕(ローカル whisper): 音声チャンクを送り、結果をイベントで受け取る
   captionChunk: (slotId, pcmBuffer) => ipcRenderer.invoke("mv:caption:chunk", slotId, pcmBuffer),
   captionEngine: () => ipcRenderer.invoke("mv:caption:engine"),
+  captionPrewarm: () => ipcRenderer.invoke("mv:caption:prewarm"),
+  captionActive: (on) => ipcRenderer.send("mv:caption:active", on),
   onCaptionText: (cb) => ipcRenderer.on("mv:caption:text", (_e, d) => cb(d)),
   // main からの通知メッセージ(ダウンロード進捗など)
   onToast: (cb) => ipcRenderer.on("mv:toast", (_e, message) => cb(message)),

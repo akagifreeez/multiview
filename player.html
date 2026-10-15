@@ -63,6 +63,14 @@
     f.addEventListener("load", () => {
       for (const delay of [800, 1500, 4000, 8000]) setTimeout(kick, delay);
     });
+    // 配信待機枠(wait=1): 開始の瞬間まで待機画面のままなので、未再生の間だけ
+    // 定期的に再生を試みる。一度再生したら止める(終了後の勝手な再開を防ぐ)
+    if (q.get("wait") === "1") {
+      const poll = setInterval(() => {
+        if (mvState.playing) { clearInterval(poll); return; }
+        kick();
+      }, 15000);
+    }
     // メインプロセスからのプレイヤー操作(音量など)は preload の playerBridge で届く
     if (window.playerBridge) {
       window.playerBridge.onCommand((d) => {

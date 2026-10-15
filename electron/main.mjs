@@ -301,6 +301,7 @@ function playerUrlFor(item) {
     if (item.video) q.set("vod", item.video); // アーカイブ(VOD)
     else q.set("ch", item.channel ?? "");
   }
+  if (item.wait) q.set("wait", "1"); // 配信待機枠(開始時に自動再生へ切り替え)
   return `http://127.0.0.1:${APP_PORT}/player.html?${q}`;
 }
 

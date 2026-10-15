@@ -49,7 +49,7 @@
 
   function sourceOf(item) {
     return item.kind === "youtube"
-      ? { kind: "youtube", videoId: item.videoId }
+      ? { kind: "youtube", videoId: item.videoId, wait: item.upcoming === true && item.live !== true }
       : { kind: "twitch", channel: item.channel };
   }
 
@@ -93,12 +93,17 @@
       const open = document.createElement("button");
       open.className = "btn btn-secondary btn-small";
       open.textContent = "開く";
-      open.disabled = item.live !== true;
+      // ライブ中に加えて配信予定(待機枠)も開ける。待機枠の embed は開始時に
+      // 自動で再生に切り替わる
+      const openable = item.live === true || (item.upcoming && !!item.videoId);
+      open.disabled = !openable;
+      if (item.upcoming && !item.live) open.title = "待機枠を開く(配信開始時に再生に切り替わります)";
       open.addEventListener("click", () => {
-        if (item.live === true && isValid(item)) {
-          window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: sourceOf(item) } }));
-          toast(`${item.label} を開きました`);
-        }
+        if (!openable || !isValid(item)) return;
+        window.dispatchEvent(new CustomEvent("multiview:open-live", { detail: { source: sourceOf(item) } }));
+        toast(item.upcoming && !item.live
+          ? `${item.label} の待機枠を開きました`
+          : `${item.label} を開きました`);
       });
 
       const del = document.createElement("button");

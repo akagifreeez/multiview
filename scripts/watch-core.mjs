@@ -158,16 +158,21 @@ async function checkYouTube(item, onItemChanged) {
     // 動画ページ判定は 3分キャッシュで、毎分のフル取得を避けてレート制限を招かない
     const entries = await fetchChannelRss(item.channelId);
     let upcomingStartTs = null;
+    let upcomingVideoId = null;
     for (const entry of entries.slice(0, 4)) {
       const st = await ytVideoState(entry.videoId);
       if (process.env.MULTIVIEW_LOG === "1") {
         console.log(`[watch] ${item.label} ${entry.videoId} live=${st.live} upcoming=${st.upcoming} startTs=${st.startTs}`);
       }
       if (st.live) return { live: true, videoId: entry.videoId };
-      // 予定枠(upcomingEventData+開始時刻あり)を1つ記録
-      if (!upcomingStartTs && st.upcoming && st.startTs) upcomingStartTs = st.startTs;
+      // 予定枠(upcomingEventData+開始時刻あり)を1つ記録。videoId も返して
+      // 監視パネルから待機枠を開けるようにする
+      if (!upcomingStartTs && st.upcoming && st.startTs) {
+        upcomingStartTs = st.startTs;
+        upcomingVideoId = entry.videoId;
+      }
     }
-    if (upcomingStartTs) return { live: false, upcoming: true, startTs: upcomingStartTs };
+    if (upcomingStartTs) return { live: false, upcoming: true, startTs: upcomingStartTs, videoId: upcomingVideoId };
     return { live: false };
   } catch {
     return { live: null };

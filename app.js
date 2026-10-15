@@ -81,6 +81,8 @@ function normalizeSlot(s) {
     channel: s.channel,
     video: s.video,
     syncStartTs: Number.isFinite(s.syncStartTs) ? s.syncStartTs : undefined,
+    // 配信待機枠(開始時に自動再生へ切り替える)
+    wait: s.wait === true ? true : undefined,
     // 自由配置の矩形(グリッドモードでは参照しない)
     rect: (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h))
       ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }
@@ -900,7 +902,7 @@ function pushLayoutData() {
           x: rect.x + rect.width, y: rect.y, width: chatW, height: rect.height,
         });
       }
-      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video, hide: arranging && !s._arranging, rect };
+      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video, hide: arranging && !s._arranging, wait: !!s.wait, rect };
     })
     .filter(Boolean);
 }

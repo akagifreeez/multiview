@@ -28,6 +28,16 @@ export function createWindowsManager({ appPort, root, store, log, armEmbedFallba
     };
   }
 
+  // 検証用: 重ならないタイル配置にするデバッグフラグ(黒画面の切り分け)
+  function debugTileBounds(n, wa) {
+    const width = 620, height = 384;
+    return {
+      x: wa.x + 10 + (n % 4) * 430,
+      y: wa.y + 20 + Math.floor(n / 4) * 400,
+      width, height,
+    };
+  }
+
   function scheduleSaveRect(id) {
     clearTimeout(saveTimers.get(id));
     saveTimers.set(id, setTimeout(() => saveRect(id), 800));
@@ -67,7 +77,12 @@ export function createWindowsManager({ appPort, root, store, log, armEmbedFallba
       return existing;
     }
     open.delete(slot.id);
-    const bounds = slot.rect ? clampRect(slot.rect, workAreas()) : defaultBounds();
+    const tileDebug = process.argv.includes("--tile-debug");
+    const bounds = slot.rect
+      ? clampRect(slot.rect, workAreas())
+      : tileDebug
+        ? debugTileBounds(seq++ % 8, workAreas()[0] ?? { x: 0, y: 0, width: 1920, height: 1040 })
+        : defaultBounds();
     const win = new BrowserWindow({
       ...bounds,
       minWidth: 320,

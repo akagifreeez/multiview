@@ -97,11 +97,17 @@ function armEmbedFallback(slot) {
     if (!wc || wc.isDestroyed()) return;
     const m = mediaSeen.get(wc.id);
     const alive = !!m && m.count >= 3 && Date.now() - m.last < 15_000;
-    // 判定の痕跡を残す(パッケージ版はコンソールが出ないため)
-    fs.appendFile(
-      path.join(app.getPath("userData"), "embed-fallback.log"),
-      JSON.stringify({ at: new Date().toISOString(), slot: slot.label, wcId: wc.id, count: m?.count ?? 0, lastAgeMs: m?.last ? Date.now() - m.last : null, alive }) + "\n"
-    ).catch(() => { });
+    // 判定の痕跡を残す(パッケージ版はコンソールが出ないため)。
+    // プレイヤー状態も記録: 「playing なのに黒」なら合成問題、「非 playing」なら kick 問題
+    wm.playerState(slot.id)
+      .catch(() => null)
+      .then((st) => {
+        const player = st ? { playing: st.playing === true, time: Math.round(st.time ?? 0) } : null;
+        fs.appendFile(
+          path.join(app.getPath("userData"), "embed-fallback.log"),
+          JSON.stringify({ at: new Date().toISOString(), slot: slot.label, wcId: wc.id, count: m?.count ?? 0, lastAgeMs: m?.last ? Date.now() - m.last : null, alive, player }) + "\n"
+        ).catch(() => { });
+      });
     if (alive) return; // 動画データが連続的に流れている=生きている
     store.mutate((d) => {
       const x = d.slots.find((y) => y.id === slot.id);
@@ -760,6 +766,17 @@ if (!gotLock) {
   });
 
   app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+  // 多窓時に「DOM(チャット等)は描画されるのに映像レイヤーだけ黒」の報告があり、
+  // データは連続取得されている(実測 count=6 / lastAge≈1.5秒)ためレンダリング経路
+  // の問題と判断。DirectComposition の video overlay 合成を使わず通常合成に描く。
+  // 効果が確認できない/逆に重い場合は MULTIVIEW_KEEP_OVERLAYS=1 で解除できる
+  if (process.env.MULTIVIEW_KEEP_OVERLAYS !== "1") {
+    app.commandLine.appendSwitch("disable-direct-composition-video-overlays");
+  }
+  // さらに黒い場合の第二レバー: 映像デコードをソフトウェアに落とす
+  if (process.env.MULTIVIEW_SWDECODE === "1") {
+    app.commandLine.appendSwitch("disable-accelerated-video-decode");
+  }
 
   app.whenReady().then(async () => {
     try {

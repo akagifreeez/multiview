@@ -43,6 +43,8 @@ let caps = null;
 let watch = null;
 let adblock = null;
 let quitting = false;
+// YouTube 窓ごとの動画データ(googlevideo)最終要求時刻。embed が生きているかの判定に使う
+const mediaSeen = new Map(); // webContentsId → 時刻
 // 外部からの /api/set-slots 直後は 90 秒間、監視の自動オープンを止める
 // (セット直後に検知で窓が増殖するのを防ぐ・v1 と同じ)
 let externalHoldUntil = 0;
@@ -80,6 +82,28 @@ function sourceLabelOf(item) {
   return item.label ?? item.channel ?? "(?)";
 }
 
+// YouTube 窓の embed が死んでいる(エラー153など・onError すら出ないタイプがある)を
+// 「動画データ(googlevideo)を22秒読まない」ことで検知し、watch ページ表示へ切り替える。
+// Firefox でも同じエラーになることを実測済み=YouTube 側の制約で、どのアプリでも
+// 埋め込みでは再生できない
+function armEmbedFallback(slot) {
+  if (slot.kind !== "youtube" || !slot.videoId || slot.embedBlocked) return;
+  setTimeout(() => {
+    const s = store.data.slots.find((x) => x.id === slot.id);
+    if (!s || s.embedBlocked || s.open === false) return;
+    const wc = wm.webContentsFor(slot.id);
+    if (!wc || wc.isDestroyed()) return;
+    const seen = mediaSeen.get(wc.id);
+    if (seen && Date.now() - seen < 15_000) return; // 動画データが流れている=生きている
+    store.mutate((d) => {
+      const x = d.slots.find((y) => y.id === slot.id);
+      if (x) x.embedBlocked = true;
+    });
+    wc.loadURL(`https://www.youtube.com/watch?v=${encodeURIComponent(s.videoId)}`);
+    controlToast(`⚠ ${slot.label}: 埋め込みで再生できないためYouTubeページを直接表示します(字幕は使えません)`);
+  }, 22_000);
+}
+
 // YouTube で再生できない動画(メンバー限定/削除済みなど)は embed が無言で黒くなる。
 // 開いた直後に playability を確認して窓内とコントロール窓に知らせる
 function checkPlayabilityLater(slot, videoId) {
@@ -112,7 +136,10 @@ async function openSourceSlot({ label, source, syncStartTs }) {
   }
   const slot = normalizeSlot({ ...source, label: label ?? sourceLabelOf(source), syncStartTs });
   await store.mutate((d) => d.slots.push(slot));
-  if (source.kind === "youtube" && source.videoId) checkPlayabilityLater(slot, source.videoId);
+  if (source.kind === "youtube" && source.videoId) {
+    checkPlayabilityLater(slot, source.videoId);
+    armEmbedFallback(slot);
+  }
   return { ok: true, id: slot.id };
 }
 
@@ -248,7 +275,10 @@ function registerIpc() {
     // 同じソースの複数窓は v1 と同じく自由(ラグ比較などで使う)。
     // 監視の自動オープンだけが isOpenSource で二重開きを抑える
     store.mutate((data) => data.slots.push(slot)); // reconcile が窓を開ける
-    if (src.kind === "youtube" && src.videoId) checkPlayabilityLater(slot, src.videoId);
+    if (src.kind === "youtube" && src.videoId) {
+      checkPlayabilityLater(slot, src.videoId);
+      armEmbedFallback(slot);
+    }
     return { ok: true, id: slot.id };
   });
 
@@ -268,6 +298,20 @@ function registerIpc() {
   );
   ipcMain.handle("mv:open-login", (_e, site) => openLogin(site));
   ipcMain.handle("mv:player-command", (_e, id, func, args) => wm.playerCommand(id, func, args));
+  // 埋め込み不可(エラー101/150/153)の検知: その窓だけ watch ページへ切り替える。
+  // 配信者側設定で埋め込みが無効なライブがあり、Firefox でも同じエラーになることを
+  // 実測(=アプリのバグではなく YouTube の制約)。watch ページなら再生できる
+  ipcMain.on("mv:embed-error", (_e, slotId, code) => {
+    const s = store.data.slots.find((x) => x.id === slotId);
+    if (!s || s.kind !== "youtube" || !s.videoId) return;
+    if (![101, 150, 153].includes(Number(code)) || s.embedBlocked) return;
+    store.mutate((d) => {
+      const x = d.slots.find((y) => y.id === slotId);
+      if (x) x.embedBlocked = true;
+    });
+    wm.webContentsFor(slotId)?.loadURL(`https://www.youtube.com/watch?v=${encodeURIComponent(s.videoId)}`);
+    controlToast(`⚠ ${s.label}: 埋め込みが許可されていないためYouTubeページを直接表示します(字幕は使えません)`);
+  });
   ipcMain.handle("mv:player-state", (_e, id) => wm.playerState(id));
 
   // 監視
@@ -356,6 +400,7 @@ function setupShotAll() {
   const dir = arg.slice("--shot-all=".length);
   const viewsArg = process.argv.find((a) => a.startsWith("--views="));
   const views = viewsArg ? viewsArg.slice("--views=".length).split(",") : ["live"];
+  const delay = Number(process.env.MULTIVIEW_SHOT_DELAY) || 12000;
   setTimeout(async () => {
     // コントロール窓: 指定ビューを順に開いて撮る
     for (const view of views) {
@@ -388,7 +433,7 @@ function setupShotAll() {
       }
     } catch { }
     app.exit(0);
-  }, 12000);
+  }, delay);
 }
 
 async function captureWindow(dir, name, win) {
@@ -639,6 +684,56 @@ function setupAddArg() {
       .catch((e) => console.error("add failed:", e?.message ?? e)), 2000);
 }
 
+// --live-diag=youtube:<ID> — ライブ黒画面の診断(プレイヤー状態とiframeの状態をダンプ)
+function setupLiveDiag() {
+  const arg = process.argv.find((a) => a.startsWith("--live-diag="));
+  if (!arg) return;
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        const id = arg.slice("--live-diag=".length).split(":")[1];
+        await new Promise((r) => setTimeout(r, 8000)); // ページとkickが落ち着くまで
+        const target = () => wm.listWindows().find((w) => w.name === `YouTube ${id}`);
+        const probe = async () => {
+          const t = target();
+          if (!t) return { noWindow: true };
+          const wc = t.win.webContents;
+          const title = await wc.executeJavaScript("document.title").catch((e) => "ERR:" + e.message);
+          const state = await wc
+            .executeJavaScript("window.getState ? JSON.stringify(window.getState()) : null")
+            .catch((e) => "ERR:" + e.message);
+          const iframeSrc = await wc
+            .executeJavaScript(`(document.getElementById("p") || {}).src || ""`)
+            .catch((e) => "ERR:" + e.message);
+          const apiReady = await wc
+            .executeJavaScript(`window.__mvApiReady === true`)
+            .catch((e) => "ERR:" + e.message);
+          return { title, state, iframeSrc: String(iframeSrc ?? "").slice(0, 110), apiReady };
+        };
+        const d1 = await probe();
+        if (!d1) console.log("DIAG_STATUS " + JSON.stringify(wm.status()));
+        // 仮説検証: ライブはミュート付きなら自動再生を許すか
+        // muteVideo → playVideo → 確認 → unMute → 確認
+        const t0 = target();
+        t0?.win.webContents.send("mv:player-command", "muteVideo", []);
+        await new Promise((r) => setTimeout(r, 300));
+        t0?.win.webContents.send("mv:player-command", "playVideo", []);
+        await new Promise((r) => setTimeout(r, 6000));
+        const d2 = await probe();
+        t0?.win.webContents.send("mv:player-command", "unMute", []);
+        await new Promise((r) => setTimeout(r, 4000));
+        const d3 = await probe();
+        console.log("LIVE_DIAG1(before) " + JSON.stringify(d1));
+        console.log("LIVE_DIAG2(muted+play) " + JSON.stringify(d2));
+        console.log("LIVE_DIAG3(unmuted) " + JSON.stringify(d3));
+        app.exit(0);
+      })
+      .catch((e) => {
+        console.error("live diag failed:", e?.message ?? e);
+        app.exit(1);
+      }), 2000);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 
 // 常駐視聴アプリのため、ハンドラ内の例外で主プロセスごと落ちない安全網を張る。
@@ -714,11 +809,14 @@ if (!gotLock) {
     setupShotAll();
     setupAudioCheck();
 
-    // adblock(EasyList+ABPJF)。ロードは背景で行い、24 時間ごとに更新する
+    // adblock(EasyList+ABPJF)。ロードは背景で行い、24 時間ごとに更新する。
+    // googlevideo(動画データ)の要求記録は YouTube 窓の「embedが生きてるか」判定に使う
+    const mediaSeenRef = mediaSeen;
     adblock = createAdblock({
       ses: session.defaultSession,
       filtersDir: path.join(app.getPath("userData"), "filters"),
       log,
+      onMediaUrl: (wcId) => mediaSeenRef.set(wcId, Date.now()),
     });
     adblock.install();
     adblock.loadFilters().catch(() => { });
@@ -753,6 +851,7 @@ if (!gotLock) {
     setupAddTest();
     setupLifecycleTest();
     setupAddArg();
+    setupLiveDiag();
 
     app.on("before-quit", () => {
       quitting = true;

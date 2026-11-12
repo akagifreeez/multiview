@@ -73,6 +73,8 @@
     const chatBox = document.getElementById("chat");
     const mvState = { time: 0, duration: 0, playing: false };
     window.getState = () => mvState;
+    // 診断用: embed API の onReady が届いたか(ライブ黒画面の切り分けに使う)
+    window.__mvApiReady = false;
 
     // チャットを持てるか(VOD にはチャットが無い)
     const chatOk = q.get("kind") === "youtube" ? !!q.get("v") : !q.get("vod");
@@ -125,12 +127,14 @@
         const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
         if (d.event === "onError") {
           // 2=無効な動画ID 100=削除/非公開 101/150=埋め込み不可 5=HTML5プレイヤーエラー
+          // 153=プレイヤー設定エラー(配信者側設定で埋め込みが無効なライブなど)
           const codes = {
             2: "動画IDが無効です",
             5: "プレイヤーで再生できませんでした",
             100: "動画が見つかりません(削除または非公開)",
             101: "この動画は埋め込みが許可されていません",
             150: "この動画は埋め込みが許可されていません",
+            153: "この配信は埋め込みが許可されていません(配信者側の設定)",
           };
           const code = Number(d.info ?? 0);
           const el = document.querySelector(".mv-error");
@@ -138,17 +142,26 @@
             el.textContent = `再生できません — ${codes[code] ?? `エラー(コード${code || "?"})`}`;
             el.hidden = false;
           }
+          // 埋め込み不可(101/150/153)は main に伝えて watch ページ表示へ切り替えてもらう
+          if ([101, 150, 153].includes(code)) {
+            window.playerBridge?.embedError?.(slotId, code);
+          }
           return;
         }
         if (d.event === "onReady" && !apiReady) {
           apiReady = true;
+          window.__mvApiReady = true;
           kick();
           return;
         }
         if (d.event === "infoDelivery" && d.info) {
           if (d.info.currentTime !== undefined) mvState.time = d.info.currentTime;
           if (d.info.duration !== undefined) mvState.duration = d.info.duration;
-          if (d.info.playerState !== undefined) mvState.playing = d.info.playerState === 1;
+          if (d.info.playerState !== undefined) {
+            mvState.playing = d.info.playerState === 1;
+            // 診断用: 生の playerState(-1 unstarted / 5 cued / 3 buffering / 1 playing)
+            window.__mvPlayerState = d.info.playerState;
+          }
         }
       } catch { }
     });

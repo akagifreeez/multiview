@@ -31,6 +31,9 @@ export function normalizeSlot(s) {
     wait: o.wait === true,
     // 窓を閉じてもカードは視聴中リストに残る(本人指示)。窓の開閉状態はこのフラグ
     open: o.open === false ? false : true,
+    // 埋め込み不可(エラー101/150/153)が検知された YouTube 動画。以降は watch ページを
+    // 直接窓に読む(YouTube のプレイヤーAPIは使えないが音声captureと字幕は効く)
+    embedBlocked: o.embedBlocked === true,
     rect,
     syncStartTs: Number.isFinite(o.syncStartTs) ? o.syncStartTs : undefined,
     createdAt: Number.isFinite(o.createdAt) ? o.createdAt : Date.now(),

@@ -91,7 +91,13 @@ export function createWindowsManager({ appPort, root, store, log }) {
     win.webContents.on("did-finish-load", () => win.webContents.setAudioMuted(true));
     // embed からのポップアップは開かせない
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    win.loadURL(`http://127.0.0.1:${appPort}/player/player.html?${embedQuery(slot)}`);
+    // 埋め込み不可が検知済みの YouTube 動画は watch ページを直接読む
+    // (配信者側設定で埋め込みが無効なライブがある・エラー153実測)
+    if (slot.embedBlocked && slot.kind === "youtube" && slot.videoId) {
+      win.loadURL(`https://www.youtube.com/watch?v=${encodeURIComponent(slot.videoId)}`);
+    } else {
+      win.loadURL(`http://127.0.0.1:${appPort}/player/player.html?${embedQuery(slot)}`);
+    }
     win.on("resize", () => scheduleSaveRect(slot.id));
     win.on("move", () => scheduleSaveRect(slot.id));
     win.on("close", () => {

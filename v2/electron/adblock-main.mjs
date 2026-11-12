@@ -29,7 +29,7 @@ const FILTER_SOURCES = [
   "https://raw.githubusercontent.com/k2jp/abp-japanese-filters/master/abpjf.txt",
 ];
 
-export function createAdblock({ ses, filtersDir, log }) {
+export function createAdblock({ ses, filtersDir, log, onMediaUrl }) {
   const FILTERS_MAX_AGE = 24 * 60 * 60 * 1000;
   const adblock = new AdblockEngine();
   let ready = false;
@@ -82,6 +82,12 @@ export function createAdblock({ ses, filtersDir, log }) {
   function install() {
     ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
       const url = details.url;
+      // 動画データ(googlevideo)の要求を記録する。YouTube 窓がこれを読まないまま
+      // 一定時間経ったら embed が死んでいる(エラー153など)ので watch ページへ
+      // 切り替える判定に使う(main に渡す)
+      if (url.includes("googlevideo.com") && details.webContentsId) {
+        onMediaUrl?.(details.webContentsId);
+      }
       // EasyList パターンマッチ(ロード済みなら常に評価)
       if (ready) {
         const referrer = details.referrer ?? "";

@@ -402,6 +402,20 @@ function registerIpc() {
   // アーカイブ(YouTube/Twitch を振り分け)
   ipcMain.handle("mv:archive:list", (_e, ch) => (ch?.kind === "twitch" ? twRecentVideos(ch.channel) : ytRecentVideos(ch?.channelId)));
   ipcMain.handle("mv:video-start-ts", (_e, videoId) => ytVideoStartTs(videoId));
+  // ログイン状態の確認(Cookieレベル。embedにログインセッションが届いているかの判定用)
+  ipcMain.handle("mv:login-state", async () => {
+    try {
+      const cookies = await session.defaultSession.cookies.get({ url: "https://www.youtube.com/" });
+      const names = cookies.map((c) => c.name);
+      return {
+        loggedIn: names.includes("SAPISID") || names.includes("LOGIN_INFO"),
+        cookieCount: cookies.length,
+        hasSAPISID: names.includes("SAPISID"),
+      };
+    } catch (e) {
+      return { error: e.message };
+    }
+  });
 
   registerAudioIpc(ipcMain, () => wm);
   ipcMain.on("mv:chat-bounds", (_e, slotId, rect) => wm.setChatBounds(slotId, rect));

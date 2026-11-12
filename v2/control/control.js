@@ -594,7 +594,7 @@ function renderSettings(root) {
   // ログイン(年齢制限・メンバー限定などの解除に使う。Cookie は embed と共有される)
   const loginRow = document.createElement("div");
   loginRow.className = "setting-row";
-  loginRow.innerHTML = `<div><div>ログイン</div><div class="desc">embed プレイヤーと Cookie を共有します(パスワードの入力はこの窓で自分で行う)</div></div>`;
+  loginRow.innerHTML = `<div><div>ログイン</div><div class="desc" id="login-state">ログイン状態: 確認中…</div></div>`;
   const loginBtns = document.createElement("div");
   for (const site of ["youtube", "twitch"]) {
     const b = document.createElement("button");
@@ -606,6 +606,15 @@ function renderSettings(root) {
   }
   loginRow.append(loginBtns);
   root.append(loginRow);
+  // ログイン状態の表示(YouTube Cookie の有無を main に確認する)
+  window.mv
+    .loginState()
+    .then((s) => {
+      const el = document.getElementById("login-state");
+      if (!el || s?.error) return;
+      el.textContent = `ログイン状態: YouTube ${s.loggedIn ? "ログイン済み ✓" : "未ログイン(ライブ埋め込みが拒まれる可能性・ログイン推奨)"}`;
+    })
+    .catch(() => { });
 
   const ver = document.createElement("p");
   ver.className = "hint";

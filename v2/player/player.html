@@ -85,7 +85,10 @@
       // 再生開始後に unMute する
       const v = q.get("v");
       isYouTube = true;
-      f.src = `https://www.youtube-nocookie.com/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
+      // youtube-nocookie.com は youtube.com と別ドメインでログインCookieが届かない
+      // (ログインしても embed は匿名のまま=ライブ埋め込みを拒まれる原因)。通常の
+      // www.youtube.com embed にするとログインセッションが反映される
+      f.src = `https://www.youtube.com/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
     } else if (q.get("vod")) {
       // Twitch アーカイブ(VOD)
       f.src = `https://player.twitch.tv/?video=${encodeURIComponent(q.get("vod"))}&parent=${location.hostname}&autoplay=true`;

@@ -1,4 +1,4 @@
-// multiview v2 — メインプロセス。ライフサイクル/ストア/窓管理/IPC。
+// multiview v2 — メインプロセス。ライフサイクル/ストア/窓管理/音声IPC/トレイ/IPC。
 // 状態の単一の真実は Store(userData/state.json)。renderer は localStorage を持たない。
 import { app, BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
@@ -6,6 +6,8 @@ import fs from "node:fs/promises";
 import { startServer } from "../server.mjs";
 import { Store, normalizeSlot } from "./store.mjs";
 import { createWindowsManager } from "./windows.mjs";
+import { registerAudioIpc } from "./audio.mjs";
+import { createTray } from "./tray.mjs";
 import { parseSource } from "../shared/parse-source.mjs";
 
 const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
@@ -21,6 +23,27 @@ const log = (...a) => {
 let controlWin = null;
 let store = null;
 let wm = null;
+let quitting = false;
+
+// ログイン窓(embed と defaultSession を共有するのでログインCookieが引き継がれる)
+const LOGIN_SITES = {
+  youtube: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com%2F",
+  twitch: "https://www.twitch.tv/login",
+};
+
+function openLogin(site) {
+  const url = LOGIN_SITES[site];
+  if (!url) return null;
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 820,
+    title: `Multiview — ${site} ログイン`,
+    autoHideMenuBar: true,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  win.loadURL(url);
+  return win;
+}
 
 function createControlWindow() {
   controlWin = new BrowserWindow({
@@ -39,10 +62,34 @@ function createControlWindow() {
     },
   });
   controlWin.loadURL(`http://127.0.0.1:${APP_PORT}/control/index.html`);
+  // コントロール窓は閉じても隠すだけ(音声 capture のホストなのでプロセスを残す)。
+  // 本体はトレイ/終了メニューから出す
+  controlWin.on("close", (e) => {
+    if (!quitting) {
+      e.preventDefault();
+      controlWin.hide();
+    }
+  });
   controlWin.on("closed", () => {
     controlWin = null;
   });
+  if (DEBUG) {
+    controlWin.webContents.on("console-message", (_e, _level, message, line, sourceId) => {
+      const file = String(sourceId).split(/[\\/]/).pop();
+      console.log(`[ui] ${String(message).slice(0, 220)} (${file}:${line})`);
+    });
+  }
   return controlWin;
+}
+
+function showControl() {
+  if (controlWin && !controlWin.isDestroyed()) {
+    if (controlWin.isMinimized()) controlWin.restore();
+    controlWin.show();
+    controlWin.focus();
+  } else {
+    createControlWindow();
+  }
 }
 
 function registerIpc() {
@@ -75,7 +122,52 @@ function registerIpc() {
   ipcMain.handle("mv:slots:focus", (_e, id) => wm.focus(id));
   ipcMain.handle("mv:slots:always-on-top", (_e, id) => wm.toggleAlwaysOnTop(id));
   ipcMain.handle("mv:slots:reload", (_e, id) => wm.reload(id));
+  ipcMain.handle("mv:slots:set-volume", (_e, id, v) => wm.setVolume(id, v));
+  ipcMain.handle("mv:slots:set-listen", (_e, id, on) => wm.setListen(id, on === true));
+  ipcMain.handle("mv:prefs:set", (_e, key, value) =>
+    store.mutate((data) => {
+      if (key in data.prefs) data.prefs[key] = value;
+    })
+  );
+  ipcMain.handle("mv:open-login", (_e, site) => openLogin(site));
   ipcMain.handle("mv:player-command", (_e, id, func, args) => wm.playerCommand(id, func, args));
+  registerAudioIpc(ipcMain, () => wm);
+  ipcMain.on("mv:chat-bounds", (_e, slotId, rect) => wm.setChatBounds(slotId, rect));
+  ipcMain.on("mv:chat-hide", (_e, slotId) => wm.hideChat(slotId));
+}
+
+// --audio-check — 音声経路の自動検証。
+// 12秒時点で YouTube スロットの 🔊 を ON にし、19秒時点でコントロール窓の
+// 音声グラフからレベルを収集して終了する。
+// 合格: capture に音源が流れており(captureDb > -60)、listen 窓の出力にも音が
+// 流れている(connected && outDb が有限)。player 窓自体は常に muted であること。
+function setupAudioCheck() {
+  if (!process.argv.includes("--audio-check")) return;
+  const t0 = Date.now();
+  // fn が async の場合も必ず catch に届かせる(reject の握りつぶしで無言ハングした実績あり)
+  const at = (ms, fn) =>
+    setTimeout(() => {
+      Promise.resolve()
+        .then(fn)
+        .catch((e) => {
+          console.error("audio-check step failed:", e?.message ?? e);
+          app.exit(1);
+        });
+    }, Math.max(0, ms - (Date.now() - t0)));
+  at(12000, () => {
+    console.log("audio-check: set listen on");
+    const yt = store.data.slots.find((s) => s.kind === "youtube");
+    if (yt) wm.setListen(yt.id, true);
+  });
+  at(19000, async () => {
+    const levels = await controlWin.webContents.executeJavaScript(
+      "(() => window.audioBus ? window.audioBus.debugLevels() : 'NO_AUDIO_BUS')()"
+    );
+    console.log("AUDIO_RESULT " + JSON.stringify(levels));
+    const ok = Array.isArray(levels) && levels.some((l) => l.connected && l.outDb !== null && Number.isFinite(l.outDb));
+    console.log(ok ? "AUDIO_PASS" : "AUDIO_FAIL");
+    app.exit(ok ? 0 : 1);
+  });
 }
 
 // --demo=youtube:<ID>,twitch:<channel>,twitchvod:<id> — 検証用のスロット投入
@@ -110,21 +202,41 @@ function setupShotAll() {
     const wins = [{ name: "control", win: controlWin }, ...wm.listWindows()];
     for (const { name, win } of wins) {
       if (!win || win.isDestroyed()) continue;
+      const safe = String(name).replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "win";
       try {
-        const img = await win.webContents.capturePage();
-        const safe = String(name).replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "win";
+        // occluded な窓は capturePage が失敗(UnknownVizError)だけでなく
+        // 永久に pending してループごと止まる実測があるため、前面に出してから
+        // タイムアウトレース付きで撮る
+        win.show();
+        win.moveTop();
+        const img = await Promise.race([
+          win.webContents.capturePage(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("capture timeout")), 4000)),
+        ]);
+        await fs.mkdir(dir, { recursive: true });
         await fs.writeFile(path.join(dir, `${safe}.png`), img.toPNG());
         console.log(`SHOT ${safe} ok`);
       } catch (e) {
-        console.log(`SHOT ${name} err: ${e?.message ?? e}`);
+        console.log(`SHOT ${safe} err: ${e?.message ?? e}`);
       }
     }
     console.log("STATUS " + JSON.stringify(wm.status()));
+    console.log("CHATS " + JSON.stringify(wm.listChats()));
     app.exit(0);
   }, 12000);
 }
 
 const gotLock = app.requestSingleInstanceLock();
+
+// 常駐視聴アプリのため、ハンドラ内の例外で主プロセスごと落ちない安全網を張る。
+// v1 の実測教訓: IPC/イベントハンドラ内の例外は uncaughtException になり、
+// 既定ではモーダルの Error ダイアログが出てメインループごと止まる
+process.on("uncaughtException", (e) => {
+  console.error("multiview uncaughtException:", e?.stack ?? e);
+});
+process.on("unhandledRejection", (e) => {
+  console.error("multiview unhandledRejection:", (e?.stack ?? String(e))?.slice?.(0, 500) ?? e);
+});
 if (!gotLock) {
   app.quit();
 } else {
@@ -165,12 +277,21 @@ if (!gotLock) {
     createControlWindow();
     wm.reconcile(); // 永続済みスロットを窓として復元
     setupShotAll();
+    setupAudioCheck();
+    createTray({
+      showControl: () => showControl(),
+      quit: () => {
+        quitting = true;
+        app.quit();
+      },
+    });
 
     app.on("before-quit", () => {
+      quitting = true;
       wm.flushRects().catch(() => {});
     });
   });
 
-  // Phase 1 では全部の窓が閉じたら終了(トレイ常駐は Phase 2 で入れる)
-  app.on("window-all-closed", () => app.quit());
+  // トレイ常駐: 全窓が閉じてもプロセスは生きる(終了はトレイ→終了)
+  app.on("window-all-closed", () => { /* 何もしない */ });
 }

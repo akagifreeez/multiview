@@ -13,5 +13,11 @@ contextBridge.exposeInMainWorld("mv", {
   focusSlot: (id) => ipcRenderer.invoke("mv:slots:focus", id),
   toggleAlwaysOnTop: (id) => ipcRenderer.invoke("mv:slots:always-on-top", id),
   reloadSlot: (id) => ipcRenderer.invoke("mv:slots:reload", id),
+  setVolume: (id, v) => ipcRenderer.invoke("mv:slots:set-volume", id, v),
+  setListen: (id, on) => ipcRenderer.invoke("mv:slots:set-listen", id, on),
+  setPref: (key, value) => ipcRenderer.invoke("mv:prefs:set", key, value),
+  openLogin: (site) => ipcRenderer.invoke("mv:open-login", site),
+  playerCommand: (id, func, args) => ipcRenderer.invoke("mv:player-command", id, func, args),
+  captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
   onChanged: (cb) => ipcRenderer.on("mv:store-changed", (_e, data) => cb(data)),
 });

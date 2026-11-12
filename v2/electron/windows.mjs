@@ -2,12 +2,13 @@
 // ドラッグ/リサイズ/スナップ/前面化は OS に委任。ここが持つのは
 // 「作る/閉じる/矩形を覚える/復元時にクランプする」だけ。
 // v1 の WebContentsView 位置同期(pushLayout/IPC/rAF/DIP換算)は存在しない。
-import { BrowserWindow, Menu, screen } from "electron";
+import { BrowserWindow, Menu, screen, WebContentsView } from "electron";
 import path from "node:path";
 import { clampRect } from "./store.mjs";
 
 export function createWindowsManager({ appPort, root, store, log }) {
   const open = new Map(); // slotId → BrowserWindow
+  const chatViews = new Map(); // slotId → WebContentsView(チャット)
   const saveTimers = new Map();
   let seq = 0; // カスケード配置用
 
@@ -101,6 +102,12 @@ export function createWindowsManager({ appPort, root, store, log }) {
     win.on("closed", () => {
       open.delete(slot.id);
       clearTimeout(saveTimers.get(slot.id));
+      disposeChatView(slot.id);
+    });
+    // ページ再読み込みでチャット要求がやり直しになる。古いビューを残すと
+    // 旧矩形のまま居座るので破棄しておく(v1 と同じ教訓)
+    win.webContents.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) disposeChatView(slot.id);
     });
     win.webContents.on("context-menu", () => showContextMenu(slot.id, win));
     open.set(slot.id, win);
@@ -145,6 +152,50 @@ export function createWindowsManager({ appPort, root, store, log }) {
     if (win && !win.isDestroyed()) win.webContents.send("mv:player-chat", on);
   }
 
+  // ── チャット(WebContentsView 方式)──
+  // Twitch popout は X-Frame-Options で iframe 不可(ERR_BLOCKED_BY_RESPONSE 実測)、
+  // YouTube live_chat も provider 側の事情に振り回されないよう、両方を窓内の
+  // 領域に重せる WebContentsView で統一する。位置はページが測って IPC で送る。
+  // リサイズ時だけ動く静的な領域なので v1 の常時追従問題は発生しない。
+  function chatUrlFor(slot) {
+    return slot.kind === "youtube"
+      ? `https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(slot.videoId ?? "")}`
+      : `https://www.twitch.tv/popout/${encodeURIComponent(slot.channel ?? "")}/chat?popout=`;
+  }
+
+  function setChatBounds(slotId, rect) {
+    const win = open.get(slotId);
+    if (!win || win.isDestroyed()) return;
+    const slot = store.data.slots.find((s) => s.id === slotId);
+    if (!slot || !slot.chat) return;
+    if (!Number.isFinite(rect?.x) || !Number.isFinite(rect?.y) || !(rect.width > 0) || !(rect.height > 0)) return;
+    let view = chatViews.get(slotId);
+    if (!view) {
+      view = new WebContentsView({
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      });
+      view.setBackgroundColor("#1e1e20");
+      view.webContents.loadURL(chatUrlFor(slot));
+      win.contentView.addChildView(view);
+      chatViews.set(slotId, view);
+      log?.(`chat view opened: ${slot.label} (${slotId.slice(0, 8)})`);
+    }
+    view.setBounds({ x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) });
+  }
+
+  function disposeChatView(slotId) {
+    const view = chatViews.get(slotId);
+    if (!view) return;
+    chatViews.delete(slotId);
+    const win = open.get(slotId);
+    if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+  }
+
+  function hideChat(slotId) {
+    disposeChatView(slotId);
+  }
+
   function focus(id) {
     const win = open.get(id);
     if (win && !win.isDestroyed()) {
@@ -170,10 +221,42 @@ export function createWindowsManager({ appPort, root, store, log }) {
     if (win && !win.isDestroyed()) win.webContents.send("mv:player-command", func, args ?? []);
   }
 
+  // コントロール窓 renderer からの capture 要求に player 窓の ID を貸す
+  function captureIds(requestWebContents) {
+    return [...open.entries()]
+      .filter(([, win]) => !win.isDestroyed())
+      .map(([id, win]) => ({ id, sourceId: win.webContents.getMediaSourceId(requestWebContents) }));
+  }
+
+  function setVolume(id, volume) {
+    const v = Math.min(100, Math.max(0, Math.round(volume)));
+    return store.mutate((data) => {
+      const s = data.slots.find((x) => x.id === id);
+      if (s) s.volume = v;
+    });
+  }
+
+  function setListen(id, on) {
+    return store.mutate((data) => {
+      const s = data.slots.find((x) => x.id === id);
+      if (s) s.listen = on === true;
+    });
+  }
+
   function showContextMenu(id, win) {
     const slot = store.data.slots.find((s) => s.id === id);
     if (!slot) return;
     const menu = Menu.buildFromTemplate([
+      { label: "🔊 聞く", type: "checkbox", checked: slot.listen, click: () => setListen(id, !slot.listen) },
+      {
+        label: "音量",
+        submenu: [0, 25, 50, 75, 100].map((v) => ({
+          label: `${v}%`,
+          type: "radio",
+          checked: Math.abs(slot.volume - v) < 13,
+          click: () => setVolume(id, v),
+        })),
+      },
       { label: "💬 チャット", type: "checkbox", checked: slot.chat, enabled: chatAvailable(slot), click: () => toggleChat(id, !slot.chat) },
       { type: "separator" },
       { label: "常に手前", type: "checkbox", checked: win.isAlwaysOnTop(), click: () => win.setAlwaysOnTop(!win.isAlwaysOnTop()) },
@@ -188,6 +271,16 @@ export function createWindowsManager({ appPort, root, store, log }) {
       },
     ]);
     menu.popup({ window: win });
+  }
+
+  // 検証用: チャットビューの実在と読込状態のスナップショット
+  function listChats() {
+    return [...chatViews.entries()].map(([slotId, view]) => ({
+      slotId: slotId.slice(0, 8),
+      url: (view.webContents.getURL() || "").slice(0, 80),
+      loaded: !view.webContents.isLoading(),
+      bounds: view.getBounds(),
+    }));
   }
 
   // 検証用(--shot-all)に player 窓の実参照を渡す
@@ -219,6 +312,8 @@ export function createWindowsManager({ appPort, root, store, log }) {
     closeWindow,
     reconcile,
     toggleChat,
+    setChatBounds,
+    hideChat,
     focus,
     toggleAlwaysOnTop,
     reload,
@@ -226,6 +321,10 @@ export function createWindowsManager({ appPort, root, store, log }) {
     flushRects,
     status,
     listWindows,
+    listChats,
+    captureIds,
+    setVolume,
+    setListen,
     get openCount() {
       return open.size;
     },

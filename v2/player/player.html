@@ -10,10 +10,11 @@
     body { display: flex; }
     #stage { position: relative; flex: 1; min-width: 0; }
     #stage iframe { border: 0; width: 100%; height: 100%; display: block; }
-    /* チャット: 動画の右側 30%(v1 と同じ幅配分)。iframe なので窓と一緒に動く */
+    /* チャット: 動画の右側 30%(v1 と同じ幅配分)。
+       Twitch popout は X-Frame-Options で iframe 不可のため、ここは空の領域とし、
+       main がその矩形に WebContentsView を重せる。リサイズ時だけ動く静的領域 */
     #chat { width: 30%; min-width: 220px; max-width: 380px; border-left: 1px solid #333; }
     #chat.hidden { display: none; }
-    #chat iframe { border: 0; width: 100%; height: 100%; display: block; }
     /* 字幕: 動画の下に重ねる(本家プレイヤーの字幕と同じ位置) */
     .mv-caption {
       position: absolute;
@@ -39,7 +40,7 @@
     <iframe id="p" allow="fullscreen; autoplay; encrypted-media"></iframe>
     <div class="mv-caption" hidden></div>
   </div>
-  <div id="chat" class="hidden"><iframe id="c" title="chat"></iframe></div>
+  <div id="chat" class="hidden"></div>
   <script>
     // player 窓用ページ。窓ごとに独立した webContents で読まれるため、
     // 音声(キャプチャ・ミュート・音量)が窓単位で制御できる。
@@ -47,40 +48,43 @@
     "use strict";
 
     const q = new URLSearchParams(location.search);
+    const slotId = q.get("slot");
     const f = document.getElementById("p");
     const chatBox = document.getElementById("chat");
-    const chatFrame = document.getElementById("c");
     const mvState = { time: 0, duration: 0, playing: false };
     window.getState = () => mvState;
 
-    let chatUrl = null;
+    // チャットを持てるか(VOD にはチャットが無い)
+    const chatOk = q.get("kind") === "youtube" ? !!q.get("v") : !q.get("vod");
     if (q.get("kind") === "youtube") {
       // mute=1 を付けない: 音声パイプラインを生かす(スピーカーはホスト側の
       // setAudioMuted で制御する)。音あり autoplay は YouTube が自分で拒否するため
       // 下の kick で unMute+playVideo を明示的に送る
       const v = q.get("v");
       f.src = `https://www.youtube-nocookie.com/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
-      chatUrl = `https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(v ?? "")}`;
     } else if (q.get("vod")) {
-      // Twitch アーカイブ(VOD)。VOD にチャットは無い
+      // Twitch アーカイブ(VOD)
       f.src = `https://player.twitch.tv/?video=${encodeURIComponent(q.get("vod"))}&parent=${location.hostname}&autoplay=true`;
     } else {
       const ch = q.get("ch") ?? "";
       f.src = `https://player.twitch.tv/?channel=${encodeURIComponent(ch)}&parent=${location.hostname}&autoplay=true`;
-      chatUrl = `https://www.twitch.tv/popout/${encodeURIComponent(ch)}/chat?popout=`;
     }
 
-    // チャット(v1 は別 WebContentsView だったが、v2 では窓内 iframe に回帰する)
+    // チャット: 空の領域の矩形を main へ送り、WebContentsView を重せてもらう。
+    // リサイズ/初期レイアウトのたびに送り直す(静的な領域なので常時追従は不要)
+    function reportChatBounds() {
+      if (chatBox.classList.contains("hidden") || !chatOk) return;
+      const r = chatBox.getBoundingClientRect();
+      window.playerBridge?.chatBounds?.(slotId, { x: r.x, y: r.y, width: r.width, height: r.height });
+    }
     function setChat(on) {
-      if (!on || !chatUrl) {
-        chatBox.classList.add("hidden");
-        chatFrame.src = "about:blank";
-        return;
-      }
-      chatBox.classList.remove("hidden");
-      if (chatFrame.src !== chatUrl) chatFrame.src = chatUrl;
+      chatBox.classList.toggle("hidden", !on || !chatOk);
+      if (on && chatOk) reportChatBounds();
+      else window.playerBridge?.chatHide?.(slotId);
     }
     setChat(q.get("chat") === "1");
+    new ResizeObserver(reportChatBounds).observe(chatBox);
+    window.addEventListener("resize", reportChatBounds);
     window.playerBridge?.onChat?.((on) => setChat(on));
 
     // プレイヤー API の準備ができた瞬間(onReady)に即再生開始する。

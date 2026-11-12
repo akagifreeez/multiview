@@ -81,6 +81,40 @@ function slotCard(s) {
   source.textContent = sourceText(s);
   card.append(source);
 
+  // 音量ミキサー(スライダー=capture→GainNode の音量)+ 🔊(聞くトグル)。
+  // 🔊はトグルで複数窓を同時に鳴らせる(v1 と同じセマンティクス)
+  const mixerRow = document.createElement("div");
+  mixerRow.className = "mixer-row";
+  const listenBtn = document.createElement("button");
+  listenBtn.className = `listen ${s.listen ? "toggled" : ""}`;
+  listenBtn.textContent = "🔊";
+  listenBtn.title = s.listen ? "ミュートにする" : "この窓を聞く";
+  listenBtn.addEventListener("click", async () => {
+    await window.mv.setListen(s.id, !s.listen);
+    // YouTube はミュート状態だと再生を開始しないため kick を送る(v1 と同じ)
+    if (!s.listen) {
+      window.mv.playerCommand?.(s.id, "unMute", []);
+      window.mv.playerCommand?.(s.id, "playVideo", []);
+    }
+  });
+  const vol = document.createElement("input");
+  vol.type = "range";
+  vol.min = "0";
+  vol.max = "100";
+  vol.value = String(s.volume ?? 100);
+  vol.setAttribute("aria-label", `音量(${s.label})`);
+  vol.addEventListener("input", () => {
+    window.mv.setVolume(s.id, Number(vol.value));
+  });
+  const volLabel = document.createElement("span");
+  volLabel.className = "vol-label";
+  volLabel.textContent = `${s.volume ?? 100}`;
+  vol.addEventListener("input", () => {
+    volLabel.textContent = vol.value;
+  });
+  mixerRow.append(listenBtn, vol, volLabel);
+  card.append(mixerRow);
+
   const actions = document.createElement("div");
   actions.className = "actions";
   const addBtn = (text, fn, cls = "", toggled = false) => {
@@ -108,7 +142,7 @@ function renderSettings(root) {
   root.innerHTML = "";
   const rows = [
     { title: "配信開始時に自動で開く", desc: "監視中チャンネルの配信開始を窓として自動で開きます(Phase 4 で有効化)", key: "autoOpen", disabled: true },
-    { title: "声強調", desc: "聞いている窓の声の帯域を強調します(Phase 2 で有効化)", key: "voiceBoost", disabled: true },
+    { title: "声強調", desc: "聞いている窓の声の帯域を強調します(200Hz以下カット/2.5kHz強調/8kHz以上カット)", key: "voiceBoost", disabled: false },
     { title: "字幕", desc: "ローカル whisper で文字起こしします(Phase 3 で有効化)", key: "captions", disabled: true },
   ];
   for (const r of rows) {
@@ -120,9 +154,31 @@ function renderSettings(root) {
     toggle.type = "checkbox";
     toggle.checked = state.data?.prefs?.[r.key] === true;
     toggle.disabled = r.disabled;
+    toggle.addEventListener("change", () => {
+      if (r.disabled) return;
+      window.mv.setPref(r.key, toggle.checked);
+      if (r.key === "voiceBoost") window.audioBus.setVoiceBoost(toggle.checked);
+    });
     row.append(left, toggle);
     root.append(row);
   }
+
+  // ログイン(年齢制限・メンバー限定などの解除に使う。Cookie は embed と共有される)
+  const loginRow = document.createElement("div");
+  loginRow.className = "setting-row";
+  loginRow.innerHTML = `<div><div>ログイン</div><div class="desc">embed プレイヤーと Cookie を共有します(パスワードの入力はこの窓で自分で行う)</div></div>`;
+  const loginBtns = document.createElement("div");
+  for (const site of ["youtube", "twitch"]) {
+    const b = document.createElement("button");
+    b.className = "primary";
+    b.textContent = site === "youtube" ? "YouTube" : "Twitch";
+    b.style.marginLeft = "8px";
+    b.addEventListener("click", () => window.mv.openLogin(site));
+    loginBtns.append(b);
+  }
+  loginRow.append(loginBtns);
+  root.append(loginRow);
+
   const ver = document.createElement("p");
   ver.className = "hint";
   ver.textContent = "Multiview v2.0.0-alpha(作り直し版)";
@@ -168,13 +224,25 @@ function init() {
       render();
     });
   }
+  // 音声: store 変更のたびに capture の確立と出力配線を合わせる。
+  // 5秒ごとの ensure は capture 失敗の再試行と窓消失の掃除を受け持つ
+  const audioSync = () => {
+    const slots = state.data?.slots ?? [];
+    window.audioBus
+      .ensureMeters(slots)
+      .then(() => window.audioBus.syncOutputs(slots, state.data?.prefs?.voiceBoost === true))
+      .catch(() => {});
+  };
   window.mv.onChanged((data) => {
     state.data = data;
     render();
+    audioSync();
   });
+  setInterval(audioSync, 5000);
   window.mv.getState().then((data) => {
     state.data = data;
     render();
+    audioSync();
   });
 }
 

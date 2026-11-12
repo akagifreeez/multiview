@@ -199,6 +199,41 @@ button.primary:active { filter: brightness(0.92); }
   .chip.twitch { color: #c07bff; }
 }
 
+/* ── 音量ミキサー行 ───────────────────────────── */
+
+.mixer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mixer-row .listen {
+  appearance: none;
+  border: 1px solid var(--separator);
+  background: transparent;
+  font-size: 15px;
+  line-height: 1;
+  border-radius: var(--radius-control);
+  padding: 4px 8px;
+  cursor: pointer;
+  transition: background var(--duration) var(--ease);
+}
+.mixer-row .listen:hover { background: var(--fill); }
+.mixer-row .listen.toggled {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.mixer-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+.mixer-row .vol-label {
+  width: 28px;
+  text-align: right;
+  color: var(--label-secondary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .card .actions {
   display: flex;
   gap: 6px;

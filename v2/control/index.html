@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>Multiview</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <nav class="sidebar">
+      <div class="brand">Multiview</div>
+      <button class="nav-item" data-view="live">視聴中</button>
+      <button class="nav-item" data-view="watch">監視 <span class="badge">準備中</span></button>
+      <button class="nav-item" data-view="archive">アーカイブ <span class="badge">準備中</span></button>
+      <button class="nav-item" data-view="sync">同期 <span class="badge">準備中</span></button>
+      <button class="nav-item" data-view="settings">設定</button>
+    </nav>
+    <main class="content" id="main"></main>
+  </div>
+  <div class="toast-area" id="toasts"></div>
+  <script src="./control.js"></script>
+</body>
+</html>

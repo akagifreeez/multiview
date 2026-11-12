@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <style>
+    /* player 窓の中身。動画+チャットを同一ページの HTML で組む。
+       v1 の「ネイティブ層(WebContentsView)と HTML の位置同期」はこの構成では
+       発生しない(窓ごと自己完結するため)。 */
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    body { display: flex; }
+    #stage { position: relative; flex: 1; min-width: 0; }
+    #stage iframe { border: 0; width: 100%; height: 100%; display: block; }
+    /* チャット: 動画の右側 30%(v1 と同じ幅配分)。iframe なので窓と一緒に動く */
+    #chat { width: 30%; min-width: 220px; max-width: 380px; border-left: 1px solid #333; }
+    #chat.hidden { display: none; }
+    #chat iframe { border: 0; width: 100%; height: 100%; display: block; }
+    /* 字幕: 動画の下に重ねる(本家プレイヤーの字幕と同じ位置) */
+    .mv-caption {
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      max-width: 88%;
+      padding: 6px 12px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.62);
+      color: #fff;
+      font-family: -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      pointer-events: none;
+      white-space: pre-wrap;
+    }
+    .mv-caption[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <iframe id="p" allow="fullscreen; autoplay; encrypted-media"></iframe>
+    <div class="mv-caption" hidden></div>
+  </div>
+  <div id="chat" class="hidden"><iframe id="c" title="chat"></iframe></div>
+  <script>
+    // player 窓用ページ。窓ごとに独立した webContents で読まれるため、
+    // 音声(キャプチャ・ミュート・音量)が窓単位で制御できる。
+    // コマンドは main → webContents.send(playerBridge)で届き、iframe へ中継する。
+    "use strict";
+
+    const q = new URLSearchParams(location.search);
+    const f = document.getElementById("p");
+    const chatBox = document.getElementById("chat");
+    const chatFrame = document.getElementById("c");
+    const mvState = { time: 0, duration: 0, playing: false };
+    window.getState = () => mvState;
+
+    let chatUrl = null;
+    if (q.get("kind") === "youtube") {
+      // mute=1 を付けない: 音声パイプラインを生かす(スピーカーはホスト側の
+      // setAudioMuted で制御する)。音あり autoplay は YouTube が自分で拒否するため
+      // 下の kick で unMute+playVideo を明示的に送る
+      const v = q.get("v");
+      f.src = `https://www.youtube-nocookie.com/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
+      chatUrl = `https://www.youtube.com/live_chat?is_popout=1&v=${encodeURIComponent(v ?? "")}`;
+    } else if (q.get("vod")) {
+      // Twitch アーカイブ(VOD)。VOD にチャットは無い
+      f.src = `https://player.twitch.tv/?video=${encodeURIComponent(q.get("vod"))}&parent=${location.hostname}&autoplay=true`;
+    } else {
+      const ch = q.get("ch") ?? "";
+      f.src = `https://player.twitch.tv/?channel=${encodeURIComponent(ch)}&parent=${location.hostname}&autoplay=true`;
+      chatUrl = `https://www.twitch.tv/popout/${encodeURIComponent(ch)}/chat?popout=`;
+    }
+
+    // チャット(v1 は別 WebContentsView だったが、v2 では窓内 iframe に回帰する)
+    function setChat(on) {
+      if (!on || !chatUrl) {
+        chatBox.classList.add("hidden");
+        chatFrame.src = "about:blank";
+        return;
+      }
+      chatBox.classList.remove("hidden");
+      if (chatFrame.src !== chatUrl) chatFrame.src = chatUrl;
+    }
+    setChat(q.get("chat") === "1");
+    window.playerBridge?.onChat?.((on) => setChat(on));
+
+    // プレイヤー API の準備ができた瞬間(onReady)に即再生開始する。
+    // タイマー起動(0.8/1.5/4/8秒)は onReady が取れない場合の保険
+    let apiReady = false;
+    function kick() {
+      f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+      for (const func of ["unMute", "playVideo", "unmute", "play"]) {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+      }
+    }
+    window.addEventListener("message", (e) => {
+      if (e.data && e.data.mv === "player-command") {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func: e.data.func, args: e.data.args ?? [] }), "*");
+        return;
+      }
+      try {
+        const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (d.event === "onReady" && !apiReady) {
+          apiReady = true;
+          kick();
+          return;
+        }
+        if (d.event === "infoDelivery" && d.info) {
+          if (d.info.currentTime !== undefined) mvState.time = d.info.currentTime;
+          if (d.info.duration !== undefined) mvState.duration = d.info.duration;
+          if (d.info.playerState !== undefined) mvState.playing = d.info.playerState === 1;
+        }
+      } catch { }
+    });
+    f.addEventListener("load", () => {
+      for (const delay of [800, 1500, 4000, 8000]) setTimeout(kick, delay);
+    });
+    // 配信待機枠(wait=1): 開始の瞬間まで待機画面のままなので、未再生の間だけ
+    // 定期的に再生を試みる。一度再生したら止める(終了後の勝手な再開を防ぐ)
+    if (q.get("wait") === "1") {
+      const poll = setInterval(() => {
+        if (mvState.playing) { clearInterval(poll); return; }
+        kick();
+      }, 15000);
+    }
+    // 字幕(ローカル whisper の文字起こし結果)。動画の下に重ねて表示する
+    if (window.playerBridge?.onCaption) {
+      window.playerBridge.onCaption((text) => {
+        const el = document.querySelector(".mv-caption");
+        el.textContent = text || "";
+        el.hidden = !text;
+      });
+    }
+  </script>
+</body>
+</html>

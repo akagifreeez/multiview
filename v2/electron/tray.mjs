@@ -56,5 +56,12 @@ export function createTray({ showControl, quit }) {
     { label: "終了", click: () => quit() },
   ]));
   tray.on("click", () => showControl());
-  return tray;
+  return {
+    tray,
+    setBlocked(n) {
+      try {
+        tray.setToolTip(`Multiview — 広告 ${n} ブロック`);
+      } catch { }
+    },
+  };
 }

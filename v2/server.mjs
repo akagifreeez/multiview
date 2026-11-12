@@ -28,6 +28,26 @@ export async function startServer(port, opts = {}) {
         res.end(JSON.stringify({ ok: true, ...(opts.status?.() ?? {}) }));
         return;
       }
+      // 外部からの窓一括セット(ループバックのみ・v1 の /api/set-slots 相当)
+      if (u.pathname === "/api/set-slots" && req.method === "POST") {
+        let body = "";
+        req.on("data", (c) => {
+          body += c;
+          if (body.length > 1e6) req.destroy();
+        });
+        req.on("end", () => {
+          try {
+            const parsed = JSON.parse(body || "{}");
+            const result = opts.setSlots?.(parsed.slots ?? []);
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify(result ?? { ok: true }));
+          } catch (e) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: String(e?.message ?? e) }));
+          }
+        });
+        return;
+      }
       // ルートはコントロール窓のページ。パスは v2 ディレクトリ内に閉じる
       let rel = u.pathname === "/" ? "/control/index.html" : u.pathname;
       rel = path.normalize(rel).replace(/^([/\\])+/, "");

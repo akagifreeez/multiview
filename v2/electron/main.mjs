@@ -12,6 +12,7 @@ import { createWindowsManager } from "./windows.mjs";
 import { registerAudioIpc } from "./audio.mjs";
 import { setupCaptions } from "./captions.mjs";
 import { createTray } from "./tray.mjs";
+import { createAdblock } from "./adblock-main.mjs";
 import { parseSource } from "../shared/parse-source.mjs";
 import { decimateToMono, toInt16Pcm, parseWav } from "../shared/captions-pcm.mjs";
 import {
@@ -38,7 +39,28 @@ let store = null;
 let wm = null;
 let caps = null;
 let watch = null;
+let adblock = null;
 let quitting = false;
+// 外部からの /api/set-slots 直後は 90 秒間、監視の自動オープンを止める
+// (セット直後に検知で窓が増殖するのを防ぐ・v1 と同じ)
+let externalHoldUntil = 0;
+
+// /api/set-slots {slots:[{kind,videoId|video|channel}]} — 外部からの窓一括セット(ループバックのみ)
+async function setSlotsExternal(slots) {
+  const list = (Array.isArray(slots) ? slots : [])
+    .map((s) => {
+      if (s.kind === "youtube" && /^[\w-]{11}$/.test(s.videoId ?? "")) return { kind: "youtube", videoId: s.videoId };
+      if (s.kind === "twitch" && s.video) return { kind: "twitch", video: String(s.video) };
+      if (s.kind === "twitch" && /^[A-Za-z0-9_]{3,25}$/.test(s.channel ?? "")) return { kind: "twitch", channel: s.channel.toLowerCase() };
+      return null;
+    })
+    .filter(Boolean);
+  externalHoldUntil = Date.now() + 90_000;
+  await store.mutate((d) => {
+    d.slots = list.map((src, i) => normalizeSlot({ ...src, label: src.videoId ?? src.video ?? src.channel ?? `窓${i + 1}` }));
+  });
+  return { ok: true, count: list.length };
+}
 
 // ── 監視 ──
 // ライブ開始の検知と自動オープンは main で行う(v1 は renderer の poll だったが、
@@ -82,6 +104,7 @@ async function monitorTick() {
   const items = cache.items ?? [];
   const firstScan = watchFirstCheck;
   watchFirstCheck = false;
+  if (Date.now() < externalHoldUntil) return; // 外部セット直後の猶予中は自動オープンしない
   const autoOpen = store.data.prefs.autoOpen === true;
   for (const item of items) {
     const prev = lastLive.get(item.id);
@@ -154,6 +177,8 @@ function createControlWindow() {
     },
   });
   controlWin.loadURL(`http://127.0.0.1:${APP_PORT}/control/index.html`);
+  // コントロール窓からポップアップを開かせない(UI の外に出ない)
+  controlWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   // コントロール窓は閉じても隠すだけ(音声 capture のホストなのでプロセスを残す)。
   // 本体はトレイ/終了メニューから出す
   controlWin.on("close", (e) => {
@@ -545,7 +570,8 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     try {
       await startServer(APP_PORT, {
-        status: () => ({ desktop: wm?.status() ?? { windows: [] } }),
+        status: () => ({ desktop: { ...wm?.status(), blocked: adblock?.blockedCount ?? 0 } ?? { windows: [] } }),
+        setSlots: setSlotsExternal,
       });
     } catch (e) {
       console.error(`ポート ${APP_PORT} が使用中のため起動できません。`, e?.message ?? "");
@@ -591,6 +617,16 @@ if (!gotLock) {
     setupShotAll();
     setupAudioCheck();
 
+    // adblock(EasyList+ABPJF)。ロードは背景で行い、24 時間ごとに更新する
+    adblock = createAdblock({
+      ses: session.defaultSession,
+      filtersDir: path.join(app.getPath("userData"), "filters"),
+      log,
+    });
+    adblock.install();
+    adblock.loadFilters().catch(() => { });
+    setInterval(() => adblock.loadFilters(true).catch(() => { }), 24 * 60 * 60 * 1000);
+
     // 字幕(ローカル whisper)。サーバ管理・直列キュー・Twitch 自動再開は丸ごと委譲
     caps = setupCaptions({
       ipcMain,
@@ -604,13 +640,15 @@ if (!gotLock) {
       log,
     });
 
-    createTray({
+    const trayApi = createTray({
       showControl: () => showControl(),
       quit: () => {
         quitting = true;
         app.quit();
       },
     });
+    // トレイのツールチップにブロック数を表示(30秒ごとに更新・v1 と同じ)
+    setInterval(() => trayApi.setBlocked(adblock?.blockedCount ?? 0), 30_000);
 
     setupCaptionSelftest();
     setupCaptionE2E();

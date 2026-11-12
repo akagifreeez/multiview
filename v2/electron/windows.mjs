@@ -2,7 +2,7 @@
 // ドラッグ/リサイズ/スナップ/前面化は OS に委任。ここが持つのは
 // 「作る/閉じる/矩形を覚える/復元時にクランプする」だけ。
 // v1 の WebContentsView 位置同期(pushLayout/IPC/rAF/DIP換算)は存在しない。
-import { BrowserWindow, Menu, screen, WebContentsView } from "electron";
+import { BrowserWindow, Menu, screen, WebContentsView, shell } from "electron";
 import path from "node:path";
 import { clampRect } from "./store.mjs";
 
@@ -89,6 +89,8 @@ export function createWindowsManager({ appPort, root, store, log }) {
     // 読み込み前後で二度掛けする(v1 と同じ)
     win.webContents.setAudioMuted(true);
     win.webContents.on("did-finish-load", () => win.webContents.setAudioMuted(true));
+    // embed からのポップアップは開かせない
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.loadURL(`http://127.0.0.1:${appPort}/player/player.html?${embedQuery(slot)}`);
     win.on("resize", () => scheduleSaveRect(slot.id));
     win.on("move", () => scheduleSaveRect(slot.id));
@@ -176,6 +178,11 @@ export function createWindowsManager({ appPort, root, store, log }) {
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
       });
       view.setBackgroundColor("#1e1e20");
+      // チャット内のリンクは既定のブラウザで開く(アプリ内に窓を増やさない)
+      view.webContents.setWindowOpenHandler(({ url }) => {
+        shell.openExternal(url).catch(() => { });
+        return { action: "deny" };
+      });
       view.webContents.loadURL(chatUrlFor(slot));
       win.contentView.addChildView(view);
       chatViews.set(slotId, view);

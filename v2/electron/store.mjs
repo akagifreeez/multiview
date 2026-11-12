@@ -72,6 +72,16 @@ export class Store {
           slots: raw.slots.map(normalizeSlot).filter((s) => s.kind),
           prefs: { ...defaultPrefs(), ...(typeof raw.prefs === "object" && raw.prefs ? raw.prefs : {}) },
         };
+        // 起動時は必ず無音(v1 の教訓: 前回 🔊ON で終えると、次回起動時に音声経路の
+        // 準備が未整備で「ON 表示なのに無音」の幽霊状態になる。一律 false に戻す)
+        let changed = false;
+        for (const s of this.data.slots) {
+          if (s.listen) {
+            s.listen = false;
+            changed = true;
+          }
+        }
+        if (changed) await this.save();
       }
     } catch {
       // 初回はファイルが無い。そのまま既定値で始める

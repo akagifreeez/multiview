@@ -78,11 +78,13 @@
 
     // チャットを持てるか(VOD にはチャットが無い)
     const chatOk = q.get("kind") === "youtube" ? !!q.get("v") : !q.get("vod");
+    let isYouTube = false;
     if (q.get("kind") === "youtube") {
       // mute=1 を付けない: 音声パイプラインを生かす(スピーカーはホスト側の
-      // setAudioMuted で制御する)。音あり autoplay は YouTube が自分で拒否するため
-      // 下の kick で unMute+playVideo を明示的に送る
+      // setAudioMuted で制御する)。ミュート付きで開始した分は kick の流れで
+      // 再生開始後に unMute する
       const v = q.get("v");
+      isYouTube = true;
       f.src = `https://www.youtube-nocookie.com/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
     } else if (q.get("vod")) {
       // Twitch アーカイブ(VOD)
@@ -112,10 +114,32 @@
     // プレイヤー API の準備ができた瞬間(onReady)に即再生開始する。
     // タイマー起動(0.8/1.5/4/8秒)は onReady が取れない場合の保険
     let apiReady = false;
+    // YouTube: 「mute→playVideo」で開始させてから解除する(ミュート付き自動再生は
+    // 確実に許されるが、音声付きの自動再生は窓ごとの文脈で拒まれてライブが
+    // 永遠に黒のままになることがある・2026-11 実測)。開始を確認したら unMute。
+    // Twitch には mute コマンドを送らない(解除コマンドが効かないため音声が消える)
+    let kickUnmuteTimer = null;
+    let kickUnmuted = false;
     function kick() {
+      if (mvState.playing) return; // 再生済みの窓に mute を送って止めない
       f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
-      for (const func of ["unMute", "playVideo", "unmute", "play"]) {
-        f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+      if (isYouTube) {
+        for (const func of ["mute", "playVideo"]) {
+          f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+        }
+        if (kickUnmuteTimer === null) {
+          kickUnmuteTimer = setTimeout(() => {
+            if (mvState.playing) {
+              for (const func of ["unMute", "unmute"]) {
+                f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+              }
+            }
+          }, 3000);
+        }
+      } else {
+        for (const func of ["unMute", "playVideo", "unmute", "play"]) {
+          f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+        }
       }
     }
     window.addEventListener("message", (e) => {
@@ -158,15 +182,26 @@
           if (d.info.currentTime !== undefined) mvState.time = d.info.currentTime;
           if (d.info.duration !== undefined) mvState.duration = d.info.duration;
           if (d.info.playerState !== undefined) {
+            const was = mvState.playing;
             mvState.playing = d.info.playerState === 1;
             // 診断用: 生の playerState(-1 unstarted / 5 cued / 3 buffering / 1 playing)
             window.__mvPlayerState = d.info.playerState;
+            // ミュート付きで開始できたら即 unMute して音声パイプラインに戻す
+            if (isYouTube && !was && mvState.playing && !kickUnmuted) {
+              kickUnmuted = true;
+              clearTimeout(kickUnmuteTimer);
+              for (const func of ["unMute", "unmute"]) {
+                f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
+              }
+            }
           }
         }
       } catch { }
     });
     f.addEventListener("load", () => {
-      for (const delay of [800, 1500, 4000, 8000]) setTimeout(kick, delay);
+      // YouTube ライブが開始を拒み続けるモードがある(2026-11 実測)ため
+      // 長めに再試行を続ける。再生が始まると kick は何もしない
+      for (const delay of [800, 1500, 4000, 8000, 20000, 45000, 70000]) setTimeout(kick, delay);
     });
     // 配信待機枠(wait=1): 開始の瞬間まで待機画面のままなので、未再生の間だけ
     // 定期的に再生を試みる。一度再生したら止める(終了後の勝手な再開を防ぐ)

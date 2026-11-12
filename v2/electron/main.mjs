@@ -84,12 +84,45 @@ function sourceLabelOf(item) {
   return item.label ?? item.channel ?? "(?)";
 }
 
-// YouTube 窓の embed が死んでいる(エラー153など・onError すら出ないタイプがある)を
-// 「動画データ(googlevideo)を22秒読まない」ことで検知し、watch ページ表示へ切り替える。
-// Firefox でも同じエラーになることを実測済み=YouTube 側の制約で、どのアプリでも
-// 埋め込みでは再生できない
+// YouTube 窓の「再生が始まらない」問題への自動回復。
+// 原因は2種類ある(実測):
+//   ①embed が死んでいる(エラー153。onError すら出ない)→ 動画データを取得しない
+//     → 22秒で検知して watch ページ表示へ切り替える
+//   ②データは取得し続けているのにプレイヤーが開始を拒む(间歇的)→ 段階的に
+//     再試行(player.html の kick 延長)→ 60秒で一度だけ再読み込み → 100秒でも
+//     駄目なら watch ページ表示へ
+// どちらも「一度も再生が始まっていない」期間だけ発動する(視聴中の一時停止を壊さない)
+const embedWatch = new Map(); // slotId → { everPlayed, reloadTried }
+
+function traceEmbed(slot, entry) {
+  fs.appendFile(
+    path.join(app.getPath("userData"), "embed-fallback.log"),
+    JSON.stringify({ at: new Date().toISOString(), slot: slot.label, ...entry }) + "\n"
+  ).catch(() => { });
+}
+
 function armEmbedFallback(slot) {
   if (slot.kind !== "youtube" || !slot.videoId || slot.embedBlocked) return;
+  embedWatch.set(slot.id, { everPlayed: false, reloadTried: false });
+
+  // 20秒ごとにプレイヤー状態をサンプリングして「一度でも再生したか」を追跡
+  const sample = setInterval(() => {
+    const s = store.data.slots.find((x) => x.id === slot.id);
+    if (!s || s.open === false) {
+      clearInterval(sample);
+      embedWatch.delete(slot.id);
+      return;
+    }
+    wm.playerState(slot.id)
+      .catch(() => null)
+      .then((st) => {
+        const w = embedWatch.get(slot.id);
+        if (!w) return;
+        if (st && (st.playing === true || (st.time ?? 0) > 0)) w.everPlayed = true;
+      });
+  }, 20_000);
+
+  // 22秒: メディア死(①)の検知
   setTimeout(() => {
     const s = store.data.slots.find((x) => x.id === slot.id);
     if (!s || s.embedBlocked || s.open === false) return;
@@ -97,18 +130,8 @@ function armEmbedFallback(slot) {
     if (!wc || wc.isDestroyed()) return;
     const m = mediaSeen.get(wc.id);
     const alive = !!m && m.count >= 3 && Date.now() - m.last < 15_000;
-    // 判定の痕跡を残す(パッケージ版はコンソールが出ないため)。
-    // プレイヤー状態も記録: 「playing なのに黒」なら合成問題、「非 playing」なら kick 問題
-    wm.playerState(slot.id)
-      .catch(() => null)
-      .then((st) => {
-        const player = st ? { playing: st.playing === true, time: Math.round(st.time ?? 0) } : null;
-        fs.appendFile(
-          path.join(app.getPath("userData"), "embed-fallback.log"),
-          JSON.stringify({ at: new Date().toISOString(), slot: slot.label, wcId: wc.id, count: m?.count ?? 0, lastAgeMs: m?.last ? Date.now() - m.last : null, alive, player }) + "\n"
-        ).catch(() => { });
-      });
-    if (alive) return; // 動画データが連続的に流れている=生きている
+    traceEmbed(slot, { stage: "22s", wcId: wc.id, count: m?.count ?? 0, lastAgeMs: m?.last ? Date.now() - m.last : null, alive });
+    if (alive) return;
     store.mutate((d) => {
       const x = d.slots.find((y) => y.id === slot.id);
       if (x) x.embedBlocked = true;
@@ -116,6 +139,47 @@ function armEmbedFallback(slot) {
     wc.loadURL(`https://www.youtube.com/watch?v=${encodeURIComponent(s.videoId)}`);
     controlToast(`⚠ ${slot.label}: 埋め込みで再生できないためYouTubeページを直接表示します(字幕は使えません)`);
   }, 22_000);
+
+  // 62秒: それでも一度も再生していないなら player を一度だけ再読み込み
+  setTimeout(() => {
+    const s = store.data.slots.find((x) => x.id === slot.id);
+    if (!s || s.embedBlocked || s.open === false) return;
+    const w = embedWatch.get(slot.id);
+    if (!w || w.everPlayed || w.reloadTried) return;
+    w.reloadTried = true;
+    const wc = wm.webContentsFor(slot.id);
+    if (wc && !wc.isDestroyed()) {
+      traceEmbed(slot, { stage: "62s", action: "reload" });
+      wc.reload();
+    }
+  }, 62_000);
+
+  // 100秒: それでも駄目なら watch ページ表示へ
+  setTimeout(() => {
+    const s = store.data.slots.find((x) => x.id === slot.id);
+    if (!s || s.embedBlocked || s.open === false) return;
+    const w = embedWatch.get(slot.id);
+    if (!w || w.everPlayed) return;
+    const wc = wm.webContentsFor(slot.id);
+    if (!wc || wc.isDestroyed()) return;
+    w.everPlayed = true; // 再発動防止
+    store.mutate((d) => {
+      const x = d.slots.find((y) => y.id === slot.id);
+      if (x) x.embedBlocked = true;
+    });
+    wc.loadURL(`https://www.youtube.com/watch?v=${encodeURIComponent(s.videoId)}`);
+    controlToast(`⚠ ${slot.label}: 埋め込みで再生できないためYouTubeページを直接表示します(字幕は使えません)`);
+    traceEmbed(slot, { stage: "100s", action: "watch-fallback" });
+  }, 100_000);
+
+  // 窓が消えたら掃除
+  const cleanup = setInterval(() => {
+    if (!store.data.slots.find((x) => x.id === slot.id) || !wm.webContentsFor(slot.id)) {
+      clearInterval(sample);
+      embedWatch.delete(slot.id);
+      clearInterval(cleanup);
+    }
+  }, 30_000);
 }
 
 // YouTube で再生できない動画(メンバー限定/削除済みなど)は embed が無言で黒くなる。

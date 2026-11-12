@@ -1,6 +1,6 @@
 {
   "name": "multiview2",
-  "version": "2.0.0-alpha.0",
+  "version": "2.0.2-alpha.0",
   "description": "Multiview v2 — 1配信=1OS窓のデスクトップ専用ビューア",
   "type": "module",
   "main": "electron/main.mjs",

@@ -14,6 +14,7 @@ import { setupCaptions } from "./captions.mjs";
 import { createTray } from "./tray.mjs";
 import { createAdblock } from "./adblock-main.mjs";
 import { parseSource } from "../shared/parse-source.mjs";
+import { isSourceInSlots } from "../shared/slots.mjs";
 import { decimateToMono, toInt16Pcm, parseWav } from "../shared/captions-pcm.mjs";
 import {
   WatchManager,
@@ -69,10 +70,9 @@ const lastLive = new Map(); // watch item id → live 前回値
 let watchFirstCheck = true;
 
 function isOpenSource(source) {
-  // v2 ではスロット=開いている窓。ソース一致で「開いている」とみなす
-  return store.data.slots.some((s) =>
-    (source.kind === "youtube" && s.kind === "youtube" && s.videoId === source.videoId)
-    || (source.kind === "twitch" && s.kind === "twitch" && s.channel === source.channel));
+  // v2 ではスロット=開いている窓。突き合わせは shared/slots.mjs の純関数経由
+  // (素の同値比較だと未定義同士が真になり別チャンネルを誤判定する実バグあり)
+  return isSourceInSlots(store.data.slots, source);
 }
 
 function sourceLabelOf(item) {
@@ -218,14 +218,8 @@ function registerIpc() {
     const label =
       src.kind === "twitch" ? (src.channel ? `@${src.channel}` : `Twitch VOD ${src.video}`) : `YouTube ${src.videoId}`;
     const slot = normalizeSlot({ ...src, label });
-    // 同一ソースの二重追加は弾く(窓が2つ増えるだけの事故防止)
-    const dup = store.data.slots.find(
-      (s) =>
-        (src.kind === "youtube" && s.kind === "youtube" && s.videoId === src.videoId) ||
-        (src.kind === "twitch" && s.kind === "twitch" && s.video === src.video) ||
-        (src.kind === "twitch" && s.kind === "twitch" && s.channel === src.channel)
-    );
-    if (dup) return { error: "すでに追加されています", id: dup.id };
+    // 同じソースの複数窓は v1 と同じく自由(ラグ比較などで使う)。
+    // 監視の自動オープンだけが isOpenSource で二重開きを抑える
     store.mutate((data) => data.slots.push(slot)); // reconcile が窓を開ける
     return { ok: true, id: slot.id };
   });
@@ -542,6 +536,31 @@ function setupLiveCaptionCheck() {
       }), 2000);
 }
 
+// --add-test — 手動追加パスの検証(別チャンネルと同じチャンネルの複数窓)
+function setupAddTest() {
+  if (!process.argv.includes("--add-test")) return;
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        const add = (text) => controlWin.webContents.executeJavaScript(
+          `window.mv.addFromText(${JSON.stringify(text)}).then((r) => (r?.ok ? "ok" : r?.error ?? "?"))`
+        );
+        const r1 = await add("https://www.twitch.tv/shirone");
+        const r2 = await add("https://www.twitch.tv/kenki521"); // 別チャンネル
+        const r3 = await add("https://www.twitch.tv/shirone"); // 同じチャンネル(v1と同じく複数窓可)
+        await new Promise((r) => setTimeout(r, 3000)); // reconcile が窓を開けるのを待つ
+        const shironeCount = wm.status().windows.filter((w) => w.label === "@shirone").length;
+        console.log("ADD_RESULTS " + JSON.stringify({ r1, r2, r3, shironeCount, windows: wm.status().windows.length }));
+        const ok = r1 === "ok" && r2 === "ok" && r3 === "ok" && shironeCount === 2;
+        console.log(ok ? "ADD_TEST_PASS" : "ADD_TEST_FAIL");
+        app.exit(ok ? 0 : 1);
+      })
+      .catch((e) => {
+        console.error("add test failed:", e?.message ?? e);
+        app.exit(1);
+      }), 4000);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 
 // 常駐視聴アプリのため、ハンドラ内の例外で主プロセスごと落ちない安全網を張る。
@@ -653,6 +672,7 @@ if (!gotLock) {
     setupCaptionSelftest();
     setupCaptionE2E();
     setupLiveCaptionCheck();
+    setupAddTest();
 
     app.on("before-quit", () => {
       quitting = true;

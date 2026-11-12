@@ -64,6 +64,8 @@ function renderLive(root) {
 function slotCard(s) {
   const card = document.createElement("div");
   card.className = "card";
+  const isOpen = s.open !== false;
+  if (!isOpen) card.classList.add("closed");
 
   const titleRow = document.createElement("div");
   titleRow.className = "title-row";
@@ -80,6 +82,26 @@ function slotCard(s) {
   source.className = "source";
   source.textContent = sourceText(s);
   card.append(source);
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const addBtn = (text, fn, cls = "", toggled = false) => {
+    const b = document.createElement("button");
+    b.textContent = text;
+    if (cls) b.className = cls;
+    if (toggled) b.classList.add("toggled");
+    b.addEventListener("click", fn);
+    actions.append(b);
+    return b;
+  };
+
+  if (!isOpen) {
+    // 窓を閉じた状態(カードだけ残っている)。開くで窓を復帰できる
+    addBtn("開く", () => window.mv.openSlot(s.id));
+    addBtn("削除", () => window.mv.deleteSlot(s.id), "danger");
+    card.append(actions);
+    return card;
+  }
 
   // 音量ミキサー(スライダー=capture→GainNode の音量)+ 🔊(聞くトグル)。
   // 🔊はトグルで複数窓を同時に鳴らせる(v1 と同じセマンティクス)
@@ -115,23 +137,13 @@ function slotCard(s) {
   mixerRow.append(listenBtn, vol, volLabel);
   card.append(mixerRow);
 
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  const addBtn = (text, fn, cls = "", toggled = false) => {
-    const b = document.createElement("button");
-    b.textContent = text;
-    if (cls) b.className = cls;
-    if (toggled) b.classList.add("toggled");
-    b.addEventListener("click", fn);
-    actions.append(b);
-    return b;
-  };
   addBtn("前面化", () => window.mv.focusSlot(s.id));
   const chatBtn = addBtn("💬", () => window.mv.toggleChat(s.id, !s.chat), "", s.chat);
   chatBtn.title = s.chat ? "チャットを閉じる" : "チャットを開く";
   addBtn("常に手前", () => window.mv.toggleAlwaysOnTop(s.id));
   addBtn("再読み込み", () => window.mv.reloadSlot(s.id));
-  addBtn("閉じる", () => window.mv.closeSlot(s.id), "danger");
+  addBtn("閉じる", () => window.mv.closeSlot(s.id));
+  addBtn("削除", () => window.mv.deleteSlot(s.id), "danger");
   card.append(actions);
   return card;
 }

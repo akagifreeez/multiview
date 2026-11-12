@@ -33,12 +33,32 @@
       white-space: pre-wrap;
     }
     .mv-caption[hidden] { display: none; }
+    /* 再生できない動画(埋め込み不可・削除済み・メンバー限定など)。黒画面のまま
+       理由が分からないと分からないので、プレイヤーからの onError をここに出す */
+    .mv-error {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      max-width: 88%;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      font-family: -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      text-align: center;
+      pointer-events: none;
+    }
+    .mv-error[hidden] { display: none; }
   </style>
 </head>
 <body>
   <div id="stage">
     <iframe id="p" allow="fullscreen; autoplay; encrypted-media"></iframe>
     <div class="mv-caption" hidden></div>
+    <div class="mv-error" hidden></div>
   </div>
   <div id="chat" class="hidden"></div>
   <script>
@@ -103,6 +123,23 @@
       }
       try {
         const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
+        if (d.event === "onError") {
+          // 2=無効な動画ID 100=削除/非公開 101/150=埋め込み不可 5=HTML5プレイヤーエラー
+          const codes = {
+            2: "動画IDが無効です",
+            5: "プレイヤーで再生できませんでした",
+            100: "動画が見つかりません(削除または非公開)",
+            101: "この動画は埋め込みが許可されていません",
+            150: "この動画は埋め込みが許可されていません",
+          };
+          const code = Number(d.info ?? 0);
+          const el = document.querySelector(".mv-error");
+          if (el) {
+            el.textContent = `再生できません — ${codes[code] ?? `エラー(コード${code || "?"})`}`;
+            el.hidden = false;
+          }
+          return;
+        }
         if (d.event === "onReady" && !apiReady) {
           apiReady = true;
           kick();
@@ -130,6 +167,16 @@
     if (window.playerBridge?.onCaption) {
       window.playerBridge.onCaption((text) => {
         const el = document.querySelector(".mv-caption");
+        el.textContent = text || "";
+        el.hidden = !text;
+      });
+    }
+    // 再生できない動画(main が playability を確認して送ってくる。embed が無言で
+    // 黒くなるタイプの動画があるため)
+    if (window.playerBridge?.onError) {
+      window.playerBridge.onError((text) => {
+        const el = document.querySelector(".mv-error");
+        if (!el) return;
         el.textContent = text || "";
         el.hidden = !text;
       });

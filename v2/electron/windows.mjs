@@ -96,10 +96,13 @@ export function createWindowsManager({ appPort, root, store, log }) {
     win.on("move", () => scheduleSaveRect(slot.id));
     win.on("close", () => {
       if (win.mvClosing) return;
-      win.mvClosing = true; // ユーザーの X 閉じ=スロット削除(v1 と同じセマンティクス)
+      win.mvClosing = true;
       saveRect(slot.id);
+      // ユーザーの X 閉じ=窓を閉じるだけ。カード(スロット)は視聴中リストに残り、
+      // 開くボタン/URL再入力で復帰できる(本人指示)。削除はカードの「削除」から
       store.mutate((data) => {
-        data.slots = data.slots.filter((s) => s.id !== slot.id);
+        const s = data.slots.find((x) => x.id === slot.id);
+        if (s) s.open = false;
       });
     });
     win.on("closed", () => {
@@ -130,14 +133,44 @@ export function createWindowsManager({ appPort, root, store, log }) {
     }
   }
 
-  // store の内容と開いている窓を一致させる(追加も削除もここを通る一本道)
+  // 窓だけ閉じる(カードは残る)
+  async function closeSlot(id) {
+    await store.mutate((data) => {
+      const s = data.slots.find((x) => x.id === id);
+      if (s) s.open = false;
+    });
+    closeWindow(id);
+  }
+
+  // 閉じたカードの窓を出す。既に開いているなら前面化
+  async function openSlotById(id) {
+    const slot = store.data.slots.find((x) => x.id === id);
+    if (!slot) return { error: "not found" };
+    await store.mutate((data) => {
+      const s = data.slots.find((x) => x.id === id);
+      if (s) s.open = true;
+    });
+    focus(id);
+    return { ok: true };
+  }
+
+  // カード自体を削除(窓も閉じる)
+  async function deleteSlot(id) {
+    await store.mutate((data) => {
+      data.slots = data.slots.filter((s) => s.id !== id);
+    });
+    closeWindow(id);
+  }
+
+  // store の内容と開いている窓を一致させる(追加も削除もここを通る一本道)。
+  // open=false のスロットは窓を持たない(X閉じでカードだけ残った状態)
   function reconcile() {
-    const want = new Set(store.data.slots.map((s) => s.id));
+    const want = new Set(store.data.slots.filter((s) => s.open !== false).map((s) => s.id));
     for (const [id, win] of [...open]) {
       if (!want.has(id)) closeWindow(id);
     }
     for (const s of store.data.slots) {
-      if (!open.has(s.id)) openSlot(s);
+      if (s.open !== false && !open.has(s.id)) openSlot(s);
     }
   }
 
@@ -343,6 +376,9 @@ export function createWindowsManager({ appPort, root, store, log }) {
   return {
     openSlot,
     closeWindow,
+    closeSlot,
+    openSlotById,
+    deleteSlot,
     reconcile,
     toggleChat,
     setChatBounds,

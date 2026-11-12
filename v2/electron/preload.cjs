@@ -8,7 +8,9 @@ contextBridge.exposeInMainWorld("mv", {
   desktop: true,
   getState: () => ipcRenderer.invoke("mv:get-state"),
   addFromText: (text) => ipcRenderer.invoke("mv:slots:add-from-text", text),
-  closeSlot: (id) => ipcRenderer.invoke("mv:slots:close", id),
+  closeSlot: (id) => ipcRenderer.invoke("mv:slots:close", id), // 窓だけ閉じる(カードは残る)
+  openSlot: (id) => ipcRenderer.invoke("mv:slots:open-slot", id),
+  deleteSlot: (id) => ipcRenderer.invoke("mv:slots:delete", id), // カードごと削除
   toggleChat: (id, on) => ipcRenderer.invoke("mv:slots:toggle-chat", id, on),
   focusSlot: (id) => ipcRenderer.invoke("mv:slots:focus", id),
   toggleAlwaysOnTop: (id) => ipcRenderer.invoke("mv:slots:always-on-top", id),

@@ -79,7 +79,7 @@ const liveCache = new Map(); // videoId → { at, state } 3分キャッシュ(�
 async function ytVideoState(videoId) {
   const cached = liveCache.get(videoId);
   if (cached && Date.now() - cached.at < 3 * 60_000) return cached.state;
-  const state = { live: false, upcoming: false, startTs: null, determined: false };
+  const state = { live: false, upcoming: false, startTs: null, determined: false, unplayable: false };
   const res = await fetchWithTimeout(`https://www.youtube.com/watch?v=${videoId}`, { headers: UA_HEADERS }, 15000);
   if (res.ok && res.body) {
     const reader = res.body.getReader();
@@ -93,6 +93,13 @@ async function ytVideoState(videoId) {
         const live = buf.match(/"isLiveNow":(true|false)/);
         if (live) {
           state.live = live[1] === "true";
+          state.determined = true;
+        }
+        // 再生できない動画(メンバー限定/削除済み/地域制限など)。embed は onError を
+        // 出さず黒画面のままになるタイプがあるため、main 側から通知するのに使う
+        const pb = buf.match(/"playabilityStatus":\{"status":"([A-Z_]+)"/);
+        if (pb && pb[1] !== "OK") {
+          state.unplayable = true;
           state.determined = true;
         }
         if (buf.includes("upcomingEventData")) state.upcoming = true;
@@ -113,6 +120,11 @@ async function ytVideoState(videoId) {
   // 実質 60 秒で再判定する(誤った false を長く引きずらない)
   liveCache.set(videoId, { at: Date.now() - (state.determined ? 0 : 120_000), state });
   return state;
+}
+
+// 再生可能性の確認(open 時の黒画面防止用。ytVideoState と同じキャッシュを使う)
+export async function ytPlayability(videoId) {
+  return ytVideoState(videoId);
 }
 
 async function checkYouTube(item, onItemChanged) {

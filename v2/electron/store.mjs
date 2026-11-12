@@ -29,6 +29,8 @@ export function normalizeSlot(s) {
     listen: o.listen === true,
     chat: o.chat === true,
     wait: o.wait === true,
+    // 窓を閉じてもカードは視聴中リストに残る(本人指示)。窓の開閉状態はこのフラグ
+    open: o.open === false ? false : true,
     rect,
     syncStartTs: Number.isFinite(o.syncStartTs) ? o.syncStartTs : undefined,
     createdAt: Number.isFinite(o.createdAt) ? o.createdAt : Date.now(),

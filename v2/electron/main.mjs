@@ -22,6 +22,7 @@ import {
   ytRecentVideos,
   twRecentVideos,
   ytVideoStartTs,
+  ytPlayability,
 } from "../shared/watch-core.mjs";
 
 const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
@@ -79,13 +80,39 @@ function sourceLabelOf(item) {
   return item.label ?? item.channel ?? "(?)";
 }
 
-// スロットとして開く(監視の自動オープン/監視パネル・アーカイブの「開く」の共通経路)
+// YouTube で再生できない動画(メンバー限定/削除済みなど)は embed が無言で黒くなる。
+// 開いた直後に playability を確認して窓内とコントロール窓に知らせる
+function checkPlayabilityLater(slot, videoId) {
+  ytPlayability(videoId)
+    .then((st) => {
+      if (!st?.unplayable) return;
+      const text = "この動画は再生できません(削除・非公開・メンバー限定などの可能性)";
+      wm.webContentsFor(slot.id)?.send("mv:player-error", text);
+      controlToast(`⚠ ${slot.label}: ${text}`);
+    })
+    .catch(() => { });
+}
+
+// スロットとして開く(監視の自動オープン/監視パネル・アーカイブの「開く」の共通経路)。
+// 同じソースのカードが既にある場合は窓を出し直す(視聴中リストに重複カードを増やさない)。
+// 手動のURL追加はこの経路を通らず常に新しい窓になる(同じチャンネルの複数窓のため)
 async function openSourceSlot({ label, source, syncStartTs }) {
-  if (isOpenSource(source)) return { error: "すでに開いています" };
+  const existing = store.data.slots.find((s) => isSourceInSlots([s], source));
+  if (existing) {
+    await store.mutate((d) => {
+      const s = d.slots.find((x) => x.id === existing.id);
+      if (s) {
+        s.open = true;
+        if (label) s.label = label;
+        if (syncStartTs) s.syncStartTs = syncStartTs;
+      }
+    });
+    wm.focus(existing.id);
+    return { ok: true, id: existing.id, reopened: true };
+  }
   const slot = normalizeSlot({ ...source, label: label ?? sourceLabelOf(source), syncStartTs });
-  await store.mutate((d) => {
-    if (!isOpenSource(source)) d.slots.push(slot);
-  });
+  await store.mutate((d) => d.slots.push(slot));
+  if (source.kind === "youtube" && source.videoId) checkPlayabilityLater(slot, source.videoId);
   return { ok: true, id: slot.id };
 }
 
@@ -221,14 +248,13 @@ function registerIpc() {
     // 同じソースの複数窓は v1 と同じく自由(ラグ比較などで使う)。
     // 監視の自動オープンだけが isOpenSource で二重開きを抑える
     store.mutate((data) => data.slots.push(slot)); // reconcile が窓を開ける
+    if (src.kind === "youtube" && src.videoId) checkPlayabilityLater(slot, src.videoId);
     return { ok: true, id: slot.id };
   });
 
-  ipcMain.handle("mv:slots:close", (_e, id) =>
-    store.mutate((data) => {
-      data.slots = data.slots.filter((s) => s.id !== id);
-    })
-  );
+  ipcMain.handle("mv:slots:close", (_e, id) => wm.closeSlot(id));
+  ipcMain.handle("mv:slots:open-slot", (_e, id) => wm.openSlotById(id));
+  ipcMain.handle("mv:slots:delete", (_e, id) => wm.deleteSlot(id));
   ipcMain.handle("mv:slots:toggle-chat", (_e, id, on) => wm.toggleChat(id, on === true));
   ipcMain.handle("mv:slots:focus", (_e, id) => wm.focus(id));
   ipcMain.handle("mv:slots:always-on-top", (_e, id) => wm.toggleAlwaysOnTop(id));
@@ -561,6 +587,58 @@ function setupAddTest() {
       }), 4000);
 }
 
+// --lifecycle-test — 窓/カードのライフサイクル検証。
+// 追加→窓閉じ(カード残存)→開く(窓復帰)→削除(カード消失)
+function setupLifecycleTest() {
+  if (!process.argv.includes("--lifecycle-test")) return;
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        await store.mutate((d) => { d.prefs.autoOpen = false; }); // 検証を決定論的に
+        const add = await controlWin.webContents.executeJavaScript(
+          `window.mv.addFromText("https://www.twitch.tv/shirone")`
+        );
+        const id = add.id;
+        const shironeCount = () => wm.status().windows.filter((w) => w.label === "@shirone" && w.open).length;
+        await new Promise((r) => setTimeout(r, 1500));
+        const opened = shironeCount() === 1;
+        await controlWin.webContents.executeJavaScript(`window.mv.closeSlot(${JSON.stringify(id)})`);
+        await new Promise((r) => setTimeout(r, 1200));
+        const slot = store.data.slots.find((s) => s.id === id);
+        const closedOk = slot && slot.open === false && shironeCount() === 0;
+        await controlWin.webContents.executeJavaScript(`window.mv.openSlot(${JSON.stringify(id)})`);
+        await new Promise((r) => setTimeout(r, 1500));
+        const reopenedOk = slot.open === true && shironeCount() === 1;
+        await controlWin.webContents.executeJavaScript(`window.mv.deleteSlot(${JSON.stringify(id)})`);
+        await new Promise((r) => setTimeout(r, 1200));
+        const deletedOk = !store.data.slots.find((s) => s.id === id) && shironeCount() === 0;
+        console.log("LIFECYCLE " + JSON.stringify({ opened, closedOk, reopenedOk, deletedOk }));
+        const ok = opened && closedOk && reopenedOk && deletedOk;
+        console.log(ok ? "LIFECYCLE_PASS" : "LIFECYCLE_FAIL");
+        app.exit(ok ? 0 : 1);
+      })
+      .catch((e) => {
+        console.error("lifecycle test failed:", e?.message ?? e);
+        app.exit(1);
+      }), 4000);
+}
+
+// --add=<url> — 開く経路(openSourceSlot)での追加を検証する
+function setupAddArg() {
+  const arg = process.argv.find((a) => a.startsWith("--add="));
+  if (!arg) return;
+  const text = decodeURIComponent(arg.slice("--add=".length));
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        const src = parseSource(text);
+        if (!src) throw new Error("URL を解釈できません");
+        const label = src.kind === "twitch" ? (src.channel ? `@${src.channel}` : `Twitch VOD ${src.video}`) : `YouTube ${src.videoId}`;
+        await openSourceSlot({ label, source: src });
+      })
+      .catch((e) => console.error("add failed:", e?.message ?? e)), 2000);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 
 // 常駐視聴アプリのため、ハンドラ内の例外で主プロセスごと落ちない安全網を張る。
@@ -673,6 +751,8 @@ if (!gotLock) {
     setupCaptionE2E();
     setupLiveCaptionCheck();
     setupAddTest();
+    setupLifecycleTest();
+    setupAddArg();
 
     app.on("before-quit", () => {
       quitting = true;

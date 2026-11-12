@@ -6,7 +6,7 @@ import { BrowserWindow, Menu, screen, WebContentsView, shell } from "electron";
 import path from "node:path";
 import { clampRect } from "./store.mjs";
 
-export function createWindowsManager({ appPort, root, store, log }) {
+export function createWindowsManager({ appPort, root, store, log, armEmbedFallback }) {
   const open = new Map(); // slotId → BrowserWindow
   const chatViews = new Map(); // slotId → WebContentsView(チャット)
   const probes = new Map(); // probeId → BrowserWindow(字幕E2Eなど検証用の疑似窓)
@@ -97,6 +97,9 @@ export function createWindowsManager({ appPort, root, store, log }) {
       win.loadURL(`https://www.youtube.com/watch?v=${encodeURIComponent(slot.videoId)}`);
     } else {
       win.loadURL(`http://127.0.0.1:${appPort}/player/player.html?${embedQuery(slot)}`);
+      // 埋め込み不可は间歇的に起きる(同じライブが再生できることもある実測)ため、
+      // YouTube 窓を開くたびに死活監視をアームする(全経路が openSlot を通る)
+      armEmbedFallback?.(slot);
     }
     win.on("resize", () => scheduleSaveRect(slot.id));
     win.on("move", () => scheduleSaveRect(slot.id));

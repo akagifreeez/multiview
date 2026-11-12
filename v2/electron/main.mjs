@@ -43,8 +43,10 @@ let caps = null;
 let watch = null;
 let adblock = null;
 let quitting = false;
-// YouTube 窓ごとの動画データ(googlevideo)最終要求時刻。embed が生きているかの判定に使う
-const mediaSeen = new Map(); // webContentsId → 時刻
+// YouTube 窓ごとの動画データ(googlevideo)要求の記録。embed が生きているかの判定に使う。
+// 死んでいる embed でもプリコネクト等で要求が1〜2回飛ぶことがあるため、
+// 「直近15秒以内に3回以上」という連続ストリーミングの条件で判定する(実測ベース)
+const mediaSeen = new Map(); // webContentsId → { count, last }
 // 外部からの /api/set-slots 直後は 90 秒間、監視の自動オープンを止める
 // (セット直後に検知で窓が増殖するのを防ぐ・v1 と同じ)
 let externalHoldUntil = 0;
@@ -93,8 +95,14 @@ function armEmbedFallback(slot) {
     if (!s || s.embedBlocked || s.open === false) return;
     const wc = wm.webContentsFor(slot.id);
     if (!wc || wc.isDestroyed()) return;
-    const seen = mediaSeen.get(wc.id);
-    if (seen && Date.now() - seen < 15_000) return; // 動画データが流れている=生きている
+    const m = mediaSeen.get(wc.id);
+    const alive = !!m && m.count >= 3 && Date.now() - m.last < 15_000;
+    // 判定の痕跡を残す(パッケージ版はコンソールが出ないため)
+    fs.appendFile(
+      path.join(app.getPath("userData"), "embed-fallback.log"),
+      JSON.stringify({ at: new Date().toISOString(), slot: slot.label, wcId: wc.id, count: m?.count ?? 0, lastAgeMs: m?.last ? Date.now() - m.last : null, alive }) + "\n"
+    ).catch(() => { });
+    if (alive) return; // 動画データが連続的に流れている=生きている
     store.mutate((d) => {
       const x = d.slots.find((y) => y.id === slot.id);
       if (x) x.embedBlocked = true;
@@ -136,10 +144,7 @@ async function openSourceSlot({ label, source, syncStartTs }) {
   }
   const slot = normalizeSlot({ ...source, label: label ?? sourceLabelOf(source), syncStartTs });
   await store.mutate((d) => d.slots.push(slot));
-  if (source.kind === "youtube" && source.videoId) {
-    checkPlayabilityLater(slot, source.videoId);
-    armEmbedFallback(slot);
-  }
+  if (source.kind === "youtube" && source.videoId) checkPlayabilityLater(slot, source.videoId);
   return { ok: true, id: slot.id };
 }
 
@@ -275,10 +280,7 @@ function registerIpc() {
     // 同じソースの複数窓は v1 と同じく自由(ラグ比較などで使う)。
     // 監視の自動オープンだけが isOpenSource で二重開きを抑える
     store.mutate((data) => data.slots.push(slot)); // reconcile が窓を開ける
-    if (src.kind === "youtube" && src.videoId) {
-      checkPlayabilityLater(slot, src.videoId);
-      armEmbedFallback(slot);
-    }
+    if (src.kind === "youtube" && src.videoId) checkPlayabilityLater(slot, src.videoId);
     return { ok: true, id: slot.id };
   });
 
@@ -794,7 +796,7 @@ if (!gotLock) {
     setInterval(() => Promise.resolve().then(monitorTick).catch(() => { }), 60_000);
 
     registerIpc();
-    wm = createWindowsManager({ appPort: APP_PORT, root: V2ROOT, store, log });
+    wm = createWindowsManager({ appPort: APP_PORT, root: V2ROOT, store, log, armEmbedFallback });
 
     // store 変更の一本道: 窓の一致 + コントロール窓への配信
     store.subscribe(() => {
@@ -816,7 +818,12 @@ if (!gotLock) {
       ses: session.defaultSession,
       filtersDir: path.join(app.getPath("userData"), "filters"),
       log,
-      onMediaUrl: (wcId) => mediaSeenRef.set(wcId, Date.now()),
+      onMediaUrl: (wcId) => {
+        const m = mediaSeenRef.get(wcId) ?? { count: 0, last: 0 };
+        m.count++;
+        m.last = Date.now();
+        mediaSeenRef.set(wcId, m);
+      },
     });
     adblock.install();
     adblock.loadFilters().catch(() => { });

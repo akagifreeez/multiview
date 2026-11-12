@@ -85,10 +85,12 @@
       // 再生開始後に unMute する
       const v = q.get("v");
       isYouTube = true;
-      // youtube-nocookie.com は youtube.com と別ドメインでログインCookieが届かない
-      // (ログインしても embed は匿名のまま=ライブ埋め込みを拒まれる原因)。通常の
-      // www.youtube.com embed にするとログインセッションが反映される
-      f.src = `https://www.youtube.com/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
+      // ドメインは実測で選択: www.youtube.com/embed はライブで「バッファリング止まり」
+      // になることがあるが youtube-nocookie.com は再生できる(2026-11-12 同時刻比較実測。
+      // v1 も nocookie で日常的にライブ再生できている)。ログイン Cookie は nocookie
+      // ドメインには届かないが、公開ライブの視聴には不要だった
+      const embedDomain = q.get("nocookie") === "0" ? "www.youtube.com" : "www.youtube-nocookie.com";
+      f.src = `https://${embedDomain}/embed/${v}?autoplay=1&rel=0&enablejsapi=1&origin=${location.origin}`;
     } else if (q.get("vod")) {
       // Twitch アーカイブ(VOD)
       f.src = `https://player.twitch.tv/?video=${encodeURIComponent(q.get("vod"))}&parent=${location.hostname}&autoplay=true`;
@@ -115,34 +117,16 @@
     window.playerBridge?.onChat?.((on) => setChat(on));
 
     // プレイヤー API の準備ができた瞬間(onReady)に即再生開始する。
-    // タイマー起動(0.8/1.5/4/8秒)は onReady が取れない場合の保険
+    // タイマー起動は onReady が取れない場合の保険(YouTube ライブが開始を拒む
+    // モードがあるため最大70秒まで再試行を続ける。再生後は kick 何もしない)。
+    // ※mute→playVideo の順で送るとライブが playerState=-1 で永久停止する
+    //   モードに入ることがある(2026-11-12 実測)ため、v1 と同じ unMute 先頭に戻した
     let apiReady = false;
-    // YouTube: 「mute→playVideo」で開始させてから解除する(ミュート付き自動再生は
-    // 確実に許されるが、音声付きの自動再生は窓ごとの文脈で拒まれてライブが
-    // 永遠に黒のままになることがある・2026-11 実測)。開始を確認したら unMute。
-    // Twitch には mute コマンドを送らない(解除コマンドが効かないため音声が消える)
-    let kickUnmuteTimer = null;
-    let kickUnmuted = false;
     function kick() {
-      if (mvState.playing) return; // 再生済みの窓に mute を送って止めない
+      if (mvState.playing) return;
       f.contentWindow.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
-      if (isYouTube) {
-        for (const func of ["mute", "playVideo"]) {
-          f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
-        }
-        if (kickUnmuteTimer === null) {
-          kickUnmuteTimer = setTimeout(() => {
-            if (mvState.playing) {
-              for (const func of ["unMute", "unmute"]) {
-                f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
-              }
-            }
-          }, 3000);
-        }
-      } else {
-        for (const func of ["unMute", "playVideo", "unmute", "play"]) {
-          f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
-        }
+      for (const func of ["unMute", "playVideo", "unmute", "play"]) {
+        f.contentWindow.postMessage(JSON.stringify({ event: "command", func, args: [] }), "*");
       }
     }
     window.addEventListener("message", (e) => {

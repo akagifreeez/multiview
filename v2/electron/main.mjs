@@ -1,8 +1,9 @@
 // multiview v2 — メインプロセス。ライフサイクル/ストア/窓管理/音声IPC/トレイ/IPC。
 // 状態の単一の真実は Store(userData/state.json)。renderer は localStorage を持たない。
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, Notification, session } from "electron";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { startServer } from "../server.mjs";
@@ -13,8 +14,16 @@ import { setupCaptions } from "./captions.mjs";
 import { createTray } from "./tray.mjs";
 import { parseSource } from "../shared/parse-source.mjs";
 import { decimateToMono, toInt16Pcm, parseWav } from "../shared/captions-pcm.mjs";
+import {
+  WatchManager,
+  setYoutubeCookieProvider,
+  ytRecentVideos,
+  twRecentVideos,
+  ytVideoStartTs,
+} from "../shared/watch-core.mjs";
 
 const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
+const V2ROOT = path.dirname(import.meta.dirname); // v2 ディレクトリ
 // テスト用ポートでは userData を隔離する(本体のキャッシュ/状態を奪い合わない)
 if (APP_PORT !== 8813) {
   app.setPath("userData", path.join(app.getPath("userData"), "test-" + APP_PORT));
@@ -28,7 +37,85 @@ let controlWin = null;
 let store = null;
 let wm = null;
 let caps = null;
+let watch = null;
 let quitting = false;
+
+// ── 監視 ──
+// ライブ開始の検知と自動オープンは main で行う(v1 は renderer の poll だったが、
+// v2 は窓の管理がすべて main 側にあるため、コントロール窓を閉じても確実に働く)。
+const lastLive = new Map(); // watch item id → live 前回値
+let watchFirstCheck = true;
+
+function isOpenSource(source) {
+  // v2 ではスロット=開いている窓。ソース一致で「開いている」とみなす
+  return store.data.slots.some((s) =>
+    (source.kind === "youtube" && s.kind === "youtube" && s.videoId === source.videoId)
+    || (source.kind === "twitch" && s.kind === "twitch" && s.channel === source.channel));
+}
+
+function sourceLabelOf(item) {
+  return item.label ?? item.channel ?? "(?)";
+}
+
+// スロットとして開く(監視の自動オープン/監視パネル・アーカイブの「開く」の共通経路)
+async function openSourceSlot({ label, source, syncStartTs }) {
+  if (isOpenSource(source)) return { error: "すでに開いています" };
+  const slot = normalizeSlot({ ...source, label: label ?? sourceLabelOf(source), syncStartTs });
+  await store.mutate((d) => {
+    if (!isOpenSource(source)) d.slots.push(slot);
+  });
+  return { ok: true, id: slot.id };
+}
+
+function controlToast(message) {
+  if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send("mv:toast", message);
+}
+
+async function monitorTick() {
+  if (!watch || !store) return;
+  let cache;
+  try {
+    cache = await watch.check();
+  } catch {
+    return;
+  }
+  const items = cache.items ?? [];
+  const firstScan = watchFirstCheck;
+  watchFirstCheck = false;
+  const autoOpen = store.data.prefs.autoOpen === true;
+  for (const item of items) {
+    const prev = lastLive.get(item.id);
+    lastLive.set(item.id, item.live);
+    // 開始の検知: 実際の遷移(false/null→true)だけ。単なる初回観測では開かない。
+    // 起動直後の初回チェックで既にライブだった分は autoOpen 时に開く
+    // (離席中に始まった配信を起動時に追いつく・v1 の「既定窓の初回スキャン」相当)
+    const transition = item.live === true && prev !== undefined && prev !== true;
+    const firstScanLive = firstScan && autoOpen && item.live === true && prev === undefined;
+    if (!transition && !firstScanLive) continue;
+    const source = item.kind === "youtube"
+      ? { kind: "youtube", videoId: item.videoId }
+      : { kind: "twitch", channel: item.channel };
+    if (isOpenSource(source)) continue;
+    if (transition) {
+      controlToast(`${item.label} が配信開始`);
+      if (autoOpen) {
+        await openSourceSlot({ label: item.label, source });
+        continue;
+      }
+      // 自動オープン OFF のときは OS 通知で伝える(クリックで開く)
+      try {
+        const n = new Notification({ title: `${item.label} が配信開始`, body: "クリックで Multiview で開く" });
+        n.on("click", () => {
+          openSourceSlot({ label: item.label, source }).catch(() => {});
+          showControl();
+        });
+        n.show();
+      } catch { }
+    } else if (firstScanLive) {
+      await openSourceSlot({ label: item.label, source });
+    }
+  }
+}
 
 // ログイン窓(embed と defaultSession を共有するのでログインCookieが引き継がれる)
 const LOGIN_SITES = {
@@ -136,6 +223,25 @@ function registerIpc() {
   );
   ipcMain.handle("mv:open-login", (_e, site) => openLogin(site));
   ipcMain.handle("mv:player-command", (_e, id, func, args) => wm.playerCommand(id, func, args));
+  ipcMain.handle("mv:player-state", (_e, id) => wm.playerState(id));
+
+  // 監視
+  ipcMain.handle("mv:watch:list", () => ({ list: watch.list }));
+  ipcMain.handle("mv:watch:add", (_e, url) => watch.add(url));
+  ipcMain.handle("mv:watch:remove", (_e, id) =>
+    watch.remove(id).then((list) => {
+      // 前回ライブ状態も掃除する。残っていると削除→再追加時に旧状態(true)から
+      // 始まり、最初の配信開始が通知されない(v1 の修正を維持)
+      if (list) lastLive.delete(id);
+      return list ? { list } : { error: "not found" };
+    })
+  );
+  ipcMain.handle("mv:live-check", () => watch.check());
+  ipcMain.handle("mv:sources:open", (_e, payload) => openSourceSlot(payload ?? {}));
+  // アーカイブ(YouTube/Twitch を振り分け)
+  ipcMain.handle("mv:archive:list", (_e, ch) => (ch?.kind === "twitch" ? twRecentVideos(ch.channel) : ytRecentVideos(ch?.channelId)));
+  ipcMain.handle("mv:video-start-ts", (_e, videoId) => ytVideoStartTs(videoId));
+
   registerAudioIpc(ipcMain, () => wm);
   ipcMain.on("mv:chat-bounds", (_e, slotId, rect) => wm.setChatBounds(slotId, rect));
   ipcMain.on("mv:chat-hide", (_e, slotId) => wm.hideChat(slotId));
@@ -198,37 +304,67 @@ async function handleDemoArgs() {
   }
 }
 
-// --shot-all=<dir> — 全窓のスクリーンショットを撮って終了する(検証用)
+// --shot-all=<dir> [--views=live,watch,...] — 全窓のスクリーンショットを撮って終了する(検証用)
 function setupShotAll() {
   const arg = process.argv.find((a) => a.startsWith("--shot-all="));
   if (!arg) return;
   const dir = arg.slice("--shot-all=".length);
+  const viewsArg = process.argv.find((a) => a.startsWith("--views="));
+  const views = viewsArg ? viewsArg.slice("--views=".length).split(",") : ["live"];
   setTimeout(async () => {
-    const wins = [{ name: "control", win: controlWin }, ...wm.listWindows()];
-    for (const { name, win } of wins) {
-      if (!win || win.isDestroyed()) continue;
-      const safe = String(name).replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "win";
+    // コントロール窓: 指定ビューを順に開いて撮る
+    for (const view of views) {
       try {
-        // occluded な窓は capturePage が失敗(UnknownVizError)だけでなく
-        // 永久に pending してループごと止まる実測があるため、前面に出してから
-        // タイムアウトレース付きで撮る
-        win.show();
-        win.moveTop();
-        const img = await Promise.race([
-          win.webContents.capturePage(),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("capture timeout")), 4000)),
-        ]);
-        await fs.mkdir(dir, { recursive: true });
-        await fs.writeFile(path.join(dir, `${safe}.png`), img.toPNG());
-        console.log(`SHOT ${safe} ok`);
+        await controlWin.webContents.executeJavaScript(
+          `document.querySelector('.nav-item[data-view="${view}"]')?.click()`
+        );
+        await new Promise((r) => setTimeout(r, view === "archive" ? 4000 : view === "watch" ? 9000 : 1500));
+        await captureWindow(dir, `view-${view}`, controlWin);
       } catch (e) {
-        console.log(`SHOT ${safe} err: ${e?.message ?? e}`);
+        console.log(`SHOT view-${view} err: ${e?.message ?? e}`);
       }
+    }
+    for (const { name, win } of wm.listWindows()) {
+      await captureWindow(dir, name, win);
     }
     console.log("STATUS " + JSON.stringify(wm.status()));
     console.log("CHATS " + JSON.stringify(wm.listChats()));
+    try {
+      const items = await Promise.race([
+        watch.check(),
+        new Promise((r) => setTimeout(() => r(null), 20000)),
+      ]);
+      console.log("WATCH " + JSON.stringify((items?.items ?? []).map((i) => ({ label: i.label, live: i.live === true, upcoming: i.upcoming ?? false }))));
+      if (controlWin && !controlWin.isDestroyed()) {
+        const dots = await controlWin.webContents.executeJavaScript(
+          `[...document.querySelectorAll('.dot')].map((d) => d.className).join(",")`
+        );
+        console.log("WATCHDOM " + dots);
+      }
+    } catch { }
     app.exit(0);
   }, 12000);
+}
+
+async function captureWindow(dir, name, win) {
+  if (!win || win.isDestroyed()) return;
+  const safe = String(name).replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "win";
+  try {
+    // occluded な窓は capturePage が失敗(UnknownVizError)だけでなく
+    // 永久に pending してループごと止まる実測があるため、前面に出してから
+    // タイムアウトレース付きで撮る
+    win.show();
+    win.moveTop();
+    const img = await Promise.race([
+      win.webContents.capturePage(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("capture timeout")), 4000)),
+    ]);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${safe}.png`), img.toPNG());
+    console.log(`SHOT ${safe} ok`);
+  } catch (e) {
+    console.log(`SHOT ${safe} err: ${e?.message ?? e}`);
+  }
 }
 
 // SAPI(既定の日本語音声)で検証用 wav を作る
@@ -295,11 +431,10 @@ function setupCaptionE2E() {
   setTimeout(() =>
     Promise.resolve()
       .then(async () => {
-        const v2root = path.dirname(import.meta.dirname);
-        await fs.mkdir(path.join(v2root, "test-assets"), { recursive: true });
+        await fs.mkdir(path.join(V2ROOT, "test-assets"), { recursive: true });
         const wavPath = path.join(os.tmpdir(), "mv2-selftest.wav");
         await sapiSpeech("字幕のテストです。ローカルのウィスパーで文字起こしをしています。", wavPath);
-        await fs.copyFile(wavPath, path.join(v2root, "test-assets", "speech.wav"));
+        await fs.copyFile(wavPath, path.join(V2ROOT, "test-assets", "speech.wav"));
         // コントロール窓の通常起動経路(autoStartCaptions)で字幕が立つ
         await store.mutate((d) => { d.prefs.captions = true; });
         const probe = wm.registerProbe("caption-probe", new BrowserWindow({
@@ -345,6 +480,43 @@ function setupCaptionE2E() {
       }), 1500);
 }
 
+// --live-caption-check — 実配信中の窓で字幕が表示され、Twitch が停止しないことの確認
+function setupLiveCaptionCheck() {
+  if (!process.argv.includes("--live-caption-check")) return;
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        await store.mutate((d) => { d.prefs.captions = true; });
+        await new Promise((r) => setTimeout(r, 45000)); // prewarm+初回チャンク分待つ
+        const out = {};
+        for (const name of ["@Maru_Nanamona", "kenki521"]) {
+          const target = wm.listWindows().find((w) => w.name === name);
+          if (!target) continue;
+          const cap = await target.win.webContents
+            .executeJavaScript(`(document.querySelector(".mv-caption")?.textContent ?? "")`)
+            .catch(() => "");
+          out[name] = { caption: (cap || "").slice(0, 80) };
+        }
+        const tw = wm.listWindows().find((w) => w.name === "kenki521");
+        if (tw) {
+          const read = () => tw.win.webContents.executeJavaScript(
+            `(() => { const v = document.querySelector("video"); return v ? { t: v.currentTime, paused: v.paused } : null; })()`
+          ).catch(() => null);
+          const a = await read();
+          await new Promise((r) => setTimeout(r, 8000));
+          const b = await read();
+          out.twitch = { t1: a?.t ?? null, t2: b?.t ?? null, advancing: b?.t > a?.t, paused: b?.paused ?? null };
+        }
+        console.log("LIVE_CAPTION " + JSON.stringify(out));
+        await store.mutate((d) => { d.prefs.captions = false; });
+        app.exit(0);
+      })
+      .catch((e) => {
+        console.error("live caption check failed:", e?.message ?? e);
+        app.exit(1);
+      }), 2000);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 
 // 常駐視聴アプリのため、ハンドラ内の例外で主プロセスごと落ちない安全網を張る。
@@ -383,8 +555,28 @@ if (!gotLock) {
 
     store = new Store(path.join(app.getPath("userData"), "state.json"));
     await store.load();
+
+    // 監視リスト。初回は v1 の監視リスト(data/watch.json)があれば引き継ぐ
+    watch = new WatchManager(path.join(app.getPath("userData"), "watch.json"), crypto);
+    try {
+      await fs.access(watch.watchFile);
+    } catch {
+      await fs.copyFile(path.join(V2ROOT, "..", "data", "watch.json"), watch.watchFile).catch(() => { });
+    }
+    await watch.load();
+    // メンバー限定などを見るため、YouTube の監視 fetch にログイン Cookie を付ける
+    setYoutubeCookieProvider(async () => {
+      try {
+        const cookies = await session.defaultSession.cookies.get({ url: "https://www.youtube.com/" });
+        return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      } catch {
+        return "";
+      }
+    });
+    setInterval(() => Promise.resolve().then(monitorTick).catch(() => { }), 60_000);
+
     registerIpc();
-    wm = createWindowsManager({ appPort: APP_PORT, root: path.dirname(import.meta.dirname), store, log });
+    wm = createWindowsManager({ appPort: APP_PORT, root: V2ROOT, store, log });
 
     // store 変更の一本道: 窓の一致 + コントロール窓への配信
     store.subscribe(() => {
@@ -395,6 +587,7 @@ if (!gotLock) {
     await handleDemoArgs();
     createControlWindow();
     wm.reconcile(); // 永続済みスロットを窓として復元
+    monitorTick().catch(() => { }); // 初回チェック(既にライブの監視対象を autoOpen で開く)
     setupShotAll();
     setupAudioCheck();
 
@@ -403,7 +596,7 @@ if (!gotLock) {
       ipcMain,
       appPort: APP_PORT,
       userData: app.getPath("userData"),
-      root: path.dirname(import.meta.dirname),
+      root: V2ROOT,
       getWm: () => wm,
       sendToast: (m) => {
         if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send("mv:toast", m);
@@ -421,6 +614,7 @@ if (!gotLock) {
 
     setupCaptionSelftest();
     setupCaptionE2E();
+    setupLiveCaptionCheck();
 
     app.on("before-quit", () => {
       quitting = true;

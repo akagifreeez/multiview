@@ -222,6 +222,16 @@ export function createWindowsManager({ appPort, root, store, log }) {
     if (win && !win.isDestroyed()) win.webContents.send("mv:player-command", func, args ?? []);
   }
 
+  // 同期パネル用: player.html が記録している再生状態(getState)を取りに行く
+  function playerState(id) {
+    const wc = webContentsFor(id);
+    if (!wc) return Promise.resolve(null);
+    return Promise.race([
+      wc.executeJavaScript("window.getState ? window.getState() : null"),
+      new Promise((r) => setTimeout(() => r(null), 1500)),
+    ]).catch(() => null);
+  }
+
   // コントロール窓 renderer からの capture 要求に player 窓の ID を貸す
   // (検証用プローブ窓があればそれも対象にする)
   function captureIds(requestWebContents) {
@@ -334,6 +344,7 @@ export function createWindowsManager({ appPort, root, store, log }) {
     toggleAlwaysOnTop,
     reload,
     playerCommand,
+    playerState,
     flushRects,
     status,
     listWindows,

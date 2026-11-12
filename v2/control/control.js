@@ -166,12 +166,389 @@ async function toggleCaptions(on, opts = {}) {
   render();
 }
 
+/* ── 監視 ───────────────────────────────── */
+
+const watchState = { list: [], autoOpenTimer: null };
+
+function watchDot(item) {
+  const dot = document.createElement("span");
+  dot.className = "dot" + (item.live === true ? " live" : item.upcoming ? " upcoming" : "");
+  dot.title = item.live === true ? "配信中" : item.upcoming ? "配信予定" : "オフライン";
+  return dot;
+}
+
+function watchOpenable(item) {
+  return item.live === true || (item.upcoming && !!item.videoId);
+}
+
+function renderWatchList(items, root) {
+  const listEl = root.querySelector(".watch-list");
+  if (!listEl) return;
+  listEl.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "監視チャンネルがありません。URL を追加してください。";
+    listEl.append(empty);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "list-row";
+
+    const name = document.createElement("span");
+    name.className = "list-name";
+    const label = item.label ?? item.channel ?? "(?)";
+    name.textContent = item.upcoming && item.startTs
+      ? `${label} — 配信予定 ${new Date(item.startTs * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
+      : label;
+
+    const open = document.createElement("button");
+    open.textContent = "開く";
+    open.disabled = !watchOpenable(item);
+    if (item.upcoming && !item.live) open.title = "待機枠を開く(配信開始時に再生に切り替わります)";
+    open.addEventListener("click", () => {
+      if (!watchOpenable(item)) return;
+      const source = item.kind === "youtube"
+        ? { kind: "youtube", videoId: item.videoId, wait: item.upcoming === true && item.live !== true }
+        : { kind: "twitch", channel: item.channel };
+      window.mv.openSource({ label: item.label, source });
+      toast(item.upcoming && !item.live ? `${item.label} の待機枠を開きました` : `${item.label} を開きました`);
+    });
+
+    const del = document.createElement("button");
+    del.textContent = "削除";
+    del.className = "danger";
+    del.addEventListener("click", async () => {
+      await window.mv.watchRemove(item.id);
+      refreshWatch();
+    });
+
+    row.append(watchDot(item), name, open, del);
+    listEl.append(row);
+
+    // 複数の配信予定枠(待機枠)をサブ行として全件出す(v1 と同じ)
+    for (const up of (item.upcomings ?? []).slice(0, 5)) {
+      if (item.upcoming && item.videoId === up.videoId && item.startTs) continue;
+      const sub = document.createElement("div");
+      sub.className = "list-row sub";
+      const subName = document.createElement("span");
+      subName.className = "list-name";
+      subName.textContent = `${item.label} — ${up.title || "配信予定"}${up.dateText ? ` (${up.dateText})` : ""}`;
+      const subOpen = document.createElement("button");
+      subOpen.textContent = "開く";
+      subOpen.title = "待機枠を開く(配信開始時に再生に切り替わります)";
+      subOpen.addEventListener("click", () => {
+        if (item.kind !== "youtube" || !/^[\w-]{11}$/.test(up.videoId)) return;
+        window.mv.openSource({ label: item.label, source: { kind: "youtube", videoId: up.videoId, wait: true } });
+        toast(`${item.label} の待機枠を開きました`);
+      });
+      const subDot = watchDot({ upcoming: true });
+      sub.append(subDot, subName, subOpen);
+      listEl.append(sub);
+    }
+  }
+}
+
+async function refreshWatch() {
+  try {
+    const data = await window.mv.watchList();
+    watchState.list = data.list ?? [];
+    const paint = () => {
+      if (state.view === "watch") renderWatchList(watchState.list, document.getElementById("main"));
+    };
+    paint(); // まずリストを出す(live状態の取得は重いので後から差し替える)
+    try {
+      const cache = await window.mv.liveCheck();
+      const byId = new Map((cache.items ?? []).map((i) => [i.id, i]));
+      watchState.list = watchState.list.map((w) => {
+        const st = byId.get(w.id);
+        return st ? { ...w, ...st } : w;
+      });
+      paint();
+    } catch { }
+  } catch { }
+}
+
+function renderWatch(root) {
+  root.innerHTML = "";
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = "アプリが常駐して 60 秒間隔で監視します(窓を全部閉じても OS 通知を受け取れます)。";
+  root.append(note);
+
+  const autoRow = document.createElement("div");
+  autoRow.className = "setting-row";
+  autoRow.innerHTML = `<div><div>配信開始時に自動で開く</div><div class="desc">OFF のときは OS 通知で知らせます</div></div>`;
+  const autoToggle = document.createElement("input");
+  autoToggle.type = "checkbox";
+  autoToggle.checked = state.data?.prefs?.autoOpen === true;
+  autoToggle.addEventListener("change", () => window.mv.setPref("autoOpen", autoToggle.checked));
+  autoRow.append(autoToggle);
+  root.append(autoRow);
+
+  const addRow = document.createElement("div");
+  addRow.className = "add-row";
+  const input = document.createElement("input");
+  input.placeholder = "YouTubeのチャンネルURL(@handle) / TwitchのチャンネルURL";
+  const err = document.createElement("div");
+  err.className = "hint";
+  err.style.color = "#ff3b30";
+  err.hidden = true;
+  const btn = document.createElement("button");
+  btn.className = "primary";
+  btn.textContent = "監視に追加";
+  btn.addEventListener("click", async () => {
+    err.hidden = true;
+    if (!input.value.trim()) return;
+    try {
+      const r = await window.mv.watchAdd(input.value.trim());
+      if (r?.error) {
+        err.textContent = r.error;
+        err.hidden = false;
+        return;
+      }
+      input.value = "";
+      refreshWatch();
+    } catch {
+      err.textContent = "追加に失敗しました。";
+      err.hidden = false;
+    }
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") btn.click();
+  });
+  addRow.append(input, btn);
+  root.append(addRow, err);
+
+  const listEl = document.createElement("div");
+  listEl.className = "watch-list";
+  root.append(listEl);
+  renderWatchList(watchState.list, root);
+  refreshWatch();
+
+  // 表示中だけライブ状態を更新する(検知と自動オープンは main 側が常時行う)
+  clearInterval(watchState.autoOpenTimer);
+  watchState.autoOpenTimer = setInterval(() => {
+    if (state.view === "watch") refreshWatch();
+    else clearInterval(watchState.autoOpenTimer);
+  }, 15000);
+}
+
+/* ── アーカイブ ───────────────────────────── */
+
+async function openArchiveVideo(item, video) {
+  // YouTube は実時間合わせの基準(配信開始時刻)も取っておく
+  let syncStartTs;
+  if (item.kind === "youtube") {
+    try {
+      syncStartTs = await window.mv.videoStartTs(video.videoId);
+    } catch { }
+  }
+  const source = item.kind === "youtube"
+    ? { kind: "youtube", videoId: video.videoId }
+    : { kind: "twitch", video: video.videoId };
+  const r = await window.mv.openSource({ label: `${item.label} ${video.title ?? ""}`.trim().slice(0, 60) || item.label, source, syncStartTs });
+  if (r?.error) toast(r.error);
+  else toast("開きました(同期パネルで実時間合わせができます)");
+}
+
+function renderArchive(root) {
+  root.innerHTML = "";
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = "監視中チャンネルの過去配信。メンバー限定は除外して表示します。";
+  root.append(note);
+  const wrap = document.createElement("div");
+  wrap.className = "archive-wrap";
+  root.append(wrap);
+
+  (async () => {
+    const data = await window.mv.watchList();
+    const channels = data.list ?? [];
+    if (!channels.length) {
+      wrap.innerHTML = `<div class="placeholder">監視中チャンネルがありません(監視タブで追加してください)。</div>`;
+      return;
+    }
+    let expanded = 0;
+    channels.forEach((item, idx) => {
+      const section = document.createElement("div");
+      section.className = "archive-section";
+      const header = document.createElement("button");
+      header.className = "archive-header";
+      header.textContent = item.label ?? item.channel;
+      const body = document.createElement("div");
+      body.className = "archive-body";
+      body.hidden = true;
+      header.addEventListener("click", async () => {
+        body.hidden = !body.hidden;
+        if (!body.hidden && !body.dataset.loaded) {
+          body.dataset.loaded = "1";
+          body.textContent = "読み込み中…";
+          try {
+            const videos = await window.mv.archiveList(item);
+            body.replaceChildren();
+            if (!videos?.length) {
+              body.textContent = "動画がありません。";
+              return;
+            }
+            for (const v of videos) {
+              const row = document.createElement("div");
+              row.className = "list-row";
+              const name = document.createElement("span");
+              name.className = "list-name";
+              name.textContent = v.duration ? `${v.title} (${v.duration})` : v.title;
+              const open = document.createElement("button");
+              open.textContent = "開く";
+              open.addEventListener("click", () => openArchiveVideo(item, v));
+              row.append(name, open);
+              body.append(row);
+            }
+          } catch {
+            body.textContent = "取得に失敗しました。もう一度開いてください。";
+          }
+        }
+      });
+      section.append(header, body);
+      wrap.append(section);
+      // 先頭のチャンネルだけ自動で開く(v1 と同じ)
+      if (idx === 0) header.click();
+      expanded++;
+    });
+  })();
+}
+
+/* ── 同期 ───────────────────────────────── */
+
+const syncState = { timers: [], displayTimer: null };
+
+function cancelSyncTimers() {
+  for (const t of syncState.timers) clearTimeout(t);
+  syncState.timers = [];
+}
+
+// 実時間合わせ: targetWall(エポック秒)に全 YouTube 窓がストリーム位置
+// (targetWall - syncStartTs)へ揃うようにシーク/待機する
+function applySyncToSlot(slot, targetWall, silent = false) {
+  if (!slot.syncStartTs) return;
+  const pos = targetWall - slot.syncStartTs;
+  if (pos < 0) {
+    // まだ開始していない: 開始時刻(syncStartTs)まで待って第1秒から再生。
+    // setTimeout は約24.8日が上限なので上限に切り詰めて再待機する(v1 と同じ)
+    const waitMs = (slot.syncStartTs - Date.now() / 1000) * 1000;
+    if (waitMs <= 0) return;
+    const fire = (remainMs) => {
+      const delay = Math.min(remainMs, 2147483647);
+      const t = setTimeout(() => {
+        if (remainMs - delay > 0) return fire(remainMs - delay);
+        window.mv.playerCommand(slot.id, "seekTo", [1]);
+        window.mv.playerCommand(slot.id, "playVideo", []);
+      }, delay);
+      syncState.timers.push(t);
+    };
+    fire(waitMs);
+  } else {
+    window.mv.playerCommand(slot.id, "seekTo", [pos]);
+    window.mv.playerCommand(slot.id, "playVideo", []);
+  }
+  if (!silent) toast(`${slot.label} を実時間 ${new Date(targetWall * 1000).toLocaleString("ja-JP")} に合わせました`);
+}
+
+function renderSync(root) {
+  root.innerHTML = "";
+  cancelSyncTimers();
+  const ytSlots = (state.data?.slots ?? []).filter((s) => s.kind === "youtube");
+
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = "コラボ配信の各視点を実時間で揃えます(アーカイブから開いた窓が対象)。";
+  root.append(note);
+
+  const row = document.createElement("div");
+  row.className = "add-row";
+  const input = document.createElement("input");
+  input.type = "datetime-local";
+  input.step = "1";
+  const apply = document.createElement("button");
+  apply.className = "primary";
+  apply.textContent = "実時間で合わせる";
+  apply.addEventListener("click", () => {
+    if (!input.value) return;
+    const targetWall = Math.floor(new Date(input.value).getTime() / 1000);
+    cancelSyncTimers();
+    for (const s of ytSlots) applySyncToSlot(s, targetWall, true);
+    toast(`${ytSlots.length} 窓を実時間 ${new Date(targetWall * 1000).toLocaleString("ja-JP")} に合わせました`);
+  });
+  row.append(input, apply);
+  root.append(row);
+
+  const tools = document.createElement("div");
+  tools.className = "actions";
+  const mk = (text, fn, cls = "") => {
+    const b = document.createElement("button");
+    b.textContent = text;
+    if (cls) b.className = cls;
+    b.addEventListener("click", fn);
+    tools.append(b);
+  };
+  mk("再同期(ドリフト補正)", () => {
+    const targetWall = Date.now() / 1000;
+    cancelSyncTimers();
+    for (const s of ytSlots) applySyncToSlot(s, targetWall, true);
+    toast("全窓を再同期しました");
+  });
+  mk("全部再生", () => ytSlots.forEach((s) => window.mv.playerCommand(s.id, "playVideo", [])));
+  mk("全部一時停止", () => ytSlots.forEach((s) => window.mv.playerCommand(s.id, "pauseVideo", [])));
+  mk("−10秒", () => ytSlots.forEach((s) => shiftSync(s, -10)));
+  mk("+10秒", () => ytSlots.forEach((s) => shiftSync(s, 10)));
+  mk("−60秒", () => ytSlots.forEach((s) => shiftSync(s, -60)));
+  mk("+60秒", () => ytSlots.forEach((s) => shiftSync(s, 60)));
+  root.append(tools);
+
+  const status = document.createElement("div");
+  status.className = "sync-status";
+  root.append(status);
+
+  // 1秒ごとに再生位置を表示(表示中だけ)
+  clearInterval(syncState.displayTimer);
+  const draw = async () => {
+    if (state.view !== "sync") {
+      clearInterval(syncState.displayTimer);
+      return;
+    }
+    for (const s of ytSlots) {
+      let el = status.querySelector(`[data-id="${s.id}"]`);
+      if (!el) {
+        el = document.createElement("div");
+        el.dataset.id = s.id;
+        el.className = "hint";
+        status.append(el);
+      }
+      const st = await window.mv.playerState(s.id);
+      const base = st?.time != null ? `位置 ${Math.floor(st.time)}秒` : "位置 -";
+      const anchor = s.syncStartTs ? `開始 ${new Date(s.syncStartTs * 1000).toLocaleString("ja-JP")}` : "開始時刻未取得";
+      el.textContent = `${s.label}: ${base} / ${anchor} / ${st?.playing ? "再生中" : "停止中"}`;
+    }
+  };
+  draw();
+  syncState.displayTimer = setInterval(draw, 1000);
+}
+
+// ±N 秒のシフト(実時間基準を動かす)
+function shiftSync(slot, deltaSec) {
+  const st = window.mv.playerState(slot.id).then((s) => {
+    if (s?.time == null) return;
+    window.mv.playerCommand(slot.id, "seekTo", [Math.max(0, s.time + deltaSec)]);
+    window.mv.playerCommand(slot.id, "playVideo", []);
+  });
+  void st;
+}
+
 /* ── 設定 ───────────────────────────────── */
 
 function renderSettings(root) {
   root.innerHTML = "";
   const rows = [
-    { title: "配信開始時に自動で開く", desc: "監視中チャンネルの配信開始を窓として自動で開きます(Phase 4 で有効化)", key: "autoOpen", disabled: true },
     { title: "声強調", desc: "聞いている窓の声の帯域を強調します(200Hz以下カット/2.5kHz強調/8kHz以上カット)", key: "voiceBoost", disabled: false },
     { title: "字幕", desc: "ローカル whisper で開いている全窓を文字起こしします(推論は直列で遅延を 1 チャンク以下に保つ)", key: "captions", disabled: false },
   ];
@@ -228,21 +605,11 @@ function renderSettings(root) {
 
 const renderers = {
   live: renderLive,
-  watch: placeholderView("監視", "監視中チャンネルのライブ状態と予定枠を表示します(Phase 4 で移植)。"),
-  archive: placeholderView("アーカイブ", "監視中チャンネルの過去配信一覧を表示します(Phase 4 で移植)。"),
-  sync: placeholderView("同期", "複数窓の再生位置を実時間で揃えます(Phase 4 で移植)。"),
+  watch: renderWatch,
+  archive: renderArchive,
+  sync: renderSync,
   settings: renderSettings,
 };
-
-function placeholderView(title, desc) {
-  return (root) => {
-    root.innerHTML = "";
-    const p = document.createElement("div");
-    p.className = "placeholder";
-    p.innerHTML = `<div style="font-weight:600;color:var(--label);margin-bottom:6px">${title}</div>${desc}`;
-    root.append(p);
-  };
-}
 
 function render() {
   document.querySelectorAll(".nav-item").forEach((el) => {

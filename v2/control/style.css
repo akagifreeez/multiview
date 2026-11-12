@@ -290,6 +290,105 @@ button.primary:active { filter: brightness(0.92); }
 }
 .setting-row .desc { color: var(--label-secondary); font-size: 13px; }
 
+/* ── 監視 ─────────────────────────────── */
+
+.watch-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  padding: 9px 14px;
+}
+.list-row.sub { padding-left: 30px; background: transparent; }
+.list-row .list-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.list-row button {
+  appearance: none;
+  border: 1px solid var(--separator);
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.list-row button:hover { background: var(--fill); }
+.list-row button:disabled { opacity: 0.4; cursor: default; }
+.list-row button.danger:hover { background: rgba(255, 59, 48, 0.12); border-color: rgba(255, 59, 48, 0.5); color: #ff3b30; }
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--label-tertiary);
+}
+.dot.live { background: #34c759; box-shadow: 0 0 6px rgba(52, 199, 89, 0.6); }
+.dot.upcoming { background: #ffd60a; }
+
+/* ── アーカイブ ─────────────────────────── */
+
+.archive-wrap { display: flex; flex-direction: column; gap: 10px; }
+
+.archive-section {
+  background: var(--bg-elevated);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-container);
+  overflow: hidden;
+}
+.archive-header {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  width: 100%;
+  padding: 12px 16px;
+  cursor: pointer;
+}
+.archive-header:hover { background: var(--fill); }
+.archive-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+.archive-body[hidden] { display: none; }
+
+/* ── 同期 ─────────────────────────────── */
+
+.sync-status {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-container);
+  padding: 12px 16px;
+  min-height: 40px;
+}
+.content .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+.content .actions button {
+  appearance: none;
+  border: 1px solid var(--separator);
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.content .actions button:hover { background: var(--fill); }
+
 /* ── トースト ─────────────────────────────── */
 
 .toast-area {

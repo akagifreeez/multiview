@@ -756,48 +756,102 @@ function setupAddArg() {
       .catch((e) => console.error("add failed:", e?.message ?? e)), 2000);
 }
 
-// --live-diag=youtube:<ID> — ライブ黒画面の診断(プレイヤー状態とiframeの状態をダンプ)
+// --live-diag=youtube:<ID> — ライブ黒画面の診断。
+// embed iframe の内部(#movie_player の状態・ytcfg)を framesInSubtree 経由で読み、
+// コンソールも記録する。v1 の Twitch 自動再開と同じ executeJavaScript 経路
 function setupLiveDiag() {
   const arg = process.argv.find((a) => a.startsWith("--live-diag="));
   if (!arg) return;
+  const id = arg.slice("--live-diag=".length).split(":")[1];
+  const consoleLines = [];
   setTimeout(() =>
     Promise.resolve()
       .then(async () => {
-        const id = arg.slice("--live-diag=".length).split(":")[1];
-        await new Promise((r) => setTimeout(r, 8000)); // ページとkickが落ち着くまで
         const target = () => wm.listWindows().find((w) => w.name === `YouTube ${id}`);
+        const t0 = target();
+        if (t0?.win && !t0.win.isDestroyed()) {
+          t0.win.webContents.on("console-message", (_e, level, message, line, sourceId) => {
+            consoleLines.push(`[${level}] ${String(message).slice(0, 200)} @${String(sourceId).split(/[\\/]/).pop()}:${line}`);
+            if (consoleLines.length > 400) consoleLines.shift();
+          });
+        }
+
         const probe = async () => {
           const t = target();
           if (!t) return { noWindow: true };
           const wc = t.win.webContents;
-          const title = await wc.executeJavaScript("document.title").catch((e) => "ERR:" + e.message);
           const state = await wc
             .executeJavaScript("window.getState ? JSON.stringify(window.getState()) : null")
             .catch((e) => "ERR:" + e.message);
-          const iframeSrc = await wc
-            .executeJavaScript(`(document.getElementById("p") || {}).src || ""`)
-            .catch((e) => "ERR:" + e.message);
-          const apiReady = await wc
-            .executeJavaScript(`window.__mvApiReady === true`)
-            .catch((e) => "ERR:" + e.message);
-          return { title, state, iframeSrc: String(iframeSrc ?? "").slice(0, 110), apiReady };
+          // embed iframe の内部を直接読む
+          const frames = wc.mainFrame.framesInSubtree;
+          const inner = [];
+          for (const f of frames) {
+            if (!/youtube(-nocookie)?\.com\/embed\//.test(f.url)) continue;
+            const r = await f
+              .executeJavaScript(`(() => {
+                const out = { frameUrl: location.href.slice(0, 80) };
+                try {
+                  const mp = document.querySelector("#movie_player");
+                  out.playerState = mp?.getPlayerState?.() ?? "no-api";
+                  out.currentTime = mp?.getCurrentTime?.() ?? null;
+                  out.visibility = document.visibilityState;
+                  const vd = mp?.getVideoData?.();
+                  out.videoData = vd ? { id: vd.video_id, title: String(vd.title ?? "").slice(0, 40) } : null;
+                  // embedded_player_response から playabilityStatus を掘る
+                  try {
+                    const raw = window.ytcfg?.get?.("PLAYER_VARS")?.embedded_player_response;
+                    if (raw) {
+                      const j = JSON.parse(raw);
+                      const ps = j?.playabilityStatus ?? j?.previewPlayabilityStatus;
+                      out.playability = ps ? { status: ps.status, reason: String(ps.reason ?? "").slice(0, 60) } : "no-field";
+                    } else out.playability = "no-ytcfg";
+                  } catch (e) { out.playability = "parse-err"; }
+                } catch (e) { out.error = e.message; }
+                return out;
+              })()`)
+              .catch((e) => ({ frameExecError: e.message }));
+            inner.push(r);
+          }
+          return { state, inner };
         };
-        const d1 = await probe();
-        if (!d1) console.log("DIAG_STATUS " + JSON.stringify(wm.status()));
-        // 仮説検証: ライブはミュート付きなら自動再生を許すか
-        // muteVideo → playVideo → 確認 → unMute → 確認
-        const t0 = target();
-        t0?.win.webContents.send("mv:player-command", "muteVideo", []);
-        await new Promise((r) => setTimeout(r, 300));
-        t0?.win.webContents.send("mv:player-command", "playVideo", []);
-        await new Promise((r) => setTimeout(r, 6000));
-        const d2 = await probe();
-        t0?.win.webContents.send("mv:player-command", "unMute", []);
-        await new Promise((r) => setTimeout(r, 4000));
-        const d3 = await probe();
-        console.log("LIVE_DIAG1(before) " + JSON.stringify(d1));
-        console.log("LIVE_DIAG2(muted+play) " + JSON.stringify(d2));
-        console.log("LIVE_DIAG3(unmuted) " + JSON.stringify(d3));
+
+        const dump = (label, d) => {
+          console.log(`LIVE_DIAG ${label} ` + JSON.stringify(d));
+          for (const line of consoleLines.slice(-18)) console.log(`  [c] ${line}`);
+          consoleLines.length = 0;
+        };
+
+        await new Promise((r) => setTimeout(r, 10000));
+        dump("10s", await probe());
+        // フレーム内直叩き: mute → playVideo → 状態確認
+        let inFramePlay = null;
+        for (const f of t0?.win.webContents.mainFrame.framesInSubtree ?? []) {
+          if (!/youtube(-nocookie)?\.com\/embed\//.test(f.url)) continue;
+          inFramePlay = await f
+            .executeJavaScript(`(async () => {
+              const mp = document.querySelector("#movie_player");
+              if (!mp) return "no-player";
+              try { mp.mute(); } catch {}
+              mp.playVideo();
+              await new Promise((r) => setTimeout(r, 5000));
+              return JSON.stringify({ state: mp.getPlayerState?.(), time: mp.getCurrentTime?.() });
+            })()`)
+            .catch((e) => "ERR:" + e.message);
+        }
+        console.log("LIVE_DIAG infield-muteplay " + JSON.stringify(inFramePlay));
+        await new Promise((r) => setTimeout(r, 3000));
+        dump("after-inframe", await probe());
+        // 信頼済みクリック(OS入力)を動画中央に注入 → ユーザーアクティベーション付与
+        const tA = target();
+        if (tA?.win && !tA.win.isDestroyed()) {
+          const [w] = tA.win.getSize();
+          const [h] = tA.win.getContentSize();
+          tA.win.webContents.sendInputEvent({ type: "mouseDown", x: Math.round(w / 2), y: Math.round(h / 2), button: "left", clickCount: 1 });
+          tA.win.webContents.sendInputEvent({ type: "mouseUp", x: Math.round(w / 2), y: Math.round(h / 2), button: "left", clickCount: 1 });
+        }
+        await new Promise((r) => setTimeout(r, 8000));
+        dump("after-trusted-click", await probe());
         app.exit(0);
       })
       .catch((e) => {

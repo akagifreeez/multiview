@@ -31,9 +31,13 @@ const MIME = {
 
 // サーバ構築。デスクトップ版(Electron)からも使うため port=0(ランダム)を許す。
 // opts.status は /api/status に追加情報を返す関数(デスクトップ版が窓の状態を公開するのに使う)。
+// opts.watch は呼び出し元が持つ WatchManager。渡された場合はそれを使う(未指定の
+// Web 版単体では従来どおりここで作る)。main 側と別インスタンスを二重持ちすると
+// API 経由の追加・削除が main の監視・IPC に反映されず再起動まで乖離する
+// (パッケージ版では userData と data/ の別ファイルを見てしまう問題もあった)
 // 戻り値: { server, port }
 export async function startServer(port = 8813, opts = {}) {
-  const watch = new WatchManager(WATCH_FILE, crypto);
+  const watch = opts.watch ?? new WatchManager(WATCH_FILE, crypto);
   await watch.load();
 
   function json(res, code, obj) {

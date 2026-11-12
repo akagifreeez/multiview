@@ -20,7 +20,7 @@ import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { WatchManager } from "../scripts/watch-core.mjs";
 import { startServer } from "../scripts/serve.mjs";
-import { ytRecentVideos, twRecentVideos, ytVideoStartTs, setYoutubeCookieProvider } from "../scripts/watch-core.mjs";
+import { ytRecentVideos, twRecentVideos, ytVideoStartTs, setYoutubeCookieProvider, sourceKeyOf, isSourceOpenInView } from "../scripts/watch-core.mjs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -262,6 +262,16 @@ function createWindow(profile = "default", opts = {}) {
     return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true } };
   });
 
+  // ページ再読み込み(F5 / mv:reload-profile)で renderer の chatOpen は未保存のため
+  // 「閉」に戻る。main 側のチャットビューを残すと旧矩形のまま最前面に居座り動画と
+  // 重なるため、メインフレームの再読み込みで一緒に破棄して状態を揃える
+  win.webContents.on("did-start-navigation", (_e, _url, _isInPlace, isMainFrame) => {
+    if (!isMainFrame) return;
+    const m = viewManagers.get(win.id);
+    if (!m?.chatViews) return;
+    for (const slotId of [...m.chatViews.keys()]) disposeChatView(m, win, slotId);
+  });
+
   win.on("closed", () => {
     wins.delete(profile);
     usedProfiles.delete(profile);
@@ -294,7 +304,7 @@ const viewManagers = new Map(); // windowId → manager
 function managerFor(win) {
   let m = viewManagers.get(win.id);
   if (!m) {
-    m = { win, views: new Map(), listenId: null, lastList: [] };
+    m = { win, views: new Map(), lastList: [] };
     viewManagers.set(win.id, m);
     win.on("closed", () => viewManagers.delete(win.id));
   }
@@ -337,7 +347,7 @@ function syncViews(event, payload) {
   try {
     for (const item of list) {
       let view = m.views.get(item.id);
-      const sourceKey = item.kind === "youtube" ? `y:${item.videoId}` : (item.video ? `t:${item.video}` : `t:${item.channel}`);
+      const sourceKey = sourceKeyOf(item);
       if (!view) {
       view = new WebContentsView({
         webPreferences: {
@@ -390,7 +400,6 @@ function syncViews(event, payload) {
         win.contentView.removeChildView(view);
         m.views.delete(id);
         view.webContents.close();
-        if (m.listenId === id) m.listenId = null;
       }
     }
     applyLayout(m);
@@ -429,8 +438,11 @@ async function monitorOnce() {
     const source = item.kind === "youtube"
       ? { kind: "youtube", videoId: item.videoId }
       : { kind: "twitch", channel: item.channel };
-    // 窓があれば窓側の poll が処理する(2 重通知を避ける)。無ければ OS 通知で起こす
-    if (wins.size > 0) continue;
+    // この配信が既にどれかの窓で開いているなら OS 通知は出さない(窓内の表示で足りる)。
+    // 開いていなければ、他の窓が開いていても OS 通知で伝える。旧実装の
+    // 「窓が1つでもあれば通知無し」だと、既定窓を閉じて p=2 のみ・自動オープン off
+    // で運用したときに配信開始が誰にも通知されなかった
+    if (isSourceOpenInView(source, viewManagers.values())) continue;
     const n = new Notification({
       title: `${item.label} が配信開始`,
       body: "クリックで Multiview を開く",
@@ -463,7 +475,12 @@ function startTray() {
 
 ipcMain.handle("mv:watch:list", () => ({ list: watch.list }));
 ipcMain.handle("mv:watch:add", (_e, url) => watch.add(url));
-ipcMain.handle("mv:watch:remove", (_e, id) => watch.remove(id).then(list => list ? { list } : { error: "not found" }));
+ipcMain.handle("mv:watch:remove", (_e, id) => watch.remove(id).then(list => {
+  // 前回ライブ状態(lastLive)も掃除する。残っていると削除→再追加時に旧状態(true)
+  // から始まり、最初の配信開始が通知されない
+  if (list) lastLive.delete(id);
+  return list ? { list } : { error: "not found" };
+}));
 ipcMain.handle("mv:live-check", () => watch.check());
 ipcMain.handle("mv:new-window", () => {
   const prof = nextProfile();
@@ -509,16 +526,6 @@ ipcMain.on("mv:view-focus", (event) => {
       return;
     }
   }
-});
-// exclusive listen: 指定スロットだけスピーカー音を有効にする(他は全て無音)
-ipcMain.handle("mv:set-listen", (event, slotId) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  const m = managerFor(win);
-  m.listenId = slotId;
-  for (const [id, view] of m.views) {
-    view.webContents.setAudioMuted(id !== slotId);
-  }
-  return true;
 });
 // プレイヤー内コマンド(webContents.setVolume は Electron 44 に存在しないため、
 // 音量などは player.html 経由で YouTube/Twitch のプレイヤー API に送る)
@@ -604,25 +611,47 @@ function toastAllWindows(message) {
 }
 
 async function downloadFile(url, dest, note) {
-  const res = await fetch(url);
+  // 応答待ちとデータ間の滞留にタイムアウトを付ける。これが無いと DL がスタックした
+  // ときに呼び出し元の finally へ到達せず、字幕ボタン(captionsBtn.disabled)が
+  // 永久に戻らない。低速でもデータが流れている間は切らない(停滞検出型)
+  const STALL_MS = 60_000;
+  const ctrl = new AbortController();
+  const headerTimer = setTimeout(() => ctrl.abort(new Error(`応答がタイムアウトしました (${note})`)), STALL_MS);
+  let res;
+  try {
+    res = await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(headerTimer); // 応答が来たら以降は停滞タイマーで管理する
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status} (${note})`);
   const total = Number(res.headers.get("content-length") ?? 0);
   let done = 0, last = 0;
   const out = createWriteStream(dest);
-  await new Promise((resolve, reject) => {
-    res.body.on("data", (c) => {
-      done += c.length;
-      const now = Date.now();
-      if (total && now - last > 15000) {
-        last = now;
-        toastAllWindows(`${note} ${Math.round(done / total * 100)}%`);
-      }
+  let stall = null;
+  const armStall = () => {
+    clearTimeout(stall);
+    stall = setTimeout(() => res.body.destroy(new Error(`ダウンロードが停滞しました (${note})`)), STALL_MS);
+  };
+  armStall();
+  try {
+    await new Promise((resolve, reject) => {
+      res.body.on("data", (c) => {
+        done += c.length;
+        const now = Date.now();
+        if (total && now - last > 15000) {
+          last = now;
+          toastAllWindows(`${note} ${Math.round(done / total * 100)}%`);
+        }
+        armStall();
+      });
+      res.body.pipe(out);
+      out.on("finish", resolve);
+      out.on("error", reject);
+      res.body.on("error", reject);
     });
-    res.body.pipe(out);
-    out.on("finish", resolve);
-    out.on("error", reject);
-    res.body.on("error", reject);
-  });
+  } finally {
+    clearTimeout(stall);
+  }
 }
 
 function extractZip(zip, dest) {
@@ -786,10 +815,10 @@ ipcMain.handle("mv:chat:subscribe", (event, slotId, payload) => {
   const m = managerFor(win);
   let view = m.chatViews?.get(slotId);
   if (!view) {
+    // 本家のポップアップページ(外部サイト)をそのまま読むため preload は付けない
     view = new WebContentsView({
       webPreferences: {
         contextIsolation: true, nodeIntegration: false, sandbox: true,
-        preload: path.join(ROOT, "electron", "chat-preload.cjs"),
       },
     });
     view.setBackgroundColor("#1e1e20");
@@ -920,7 +949,6 @@ function desktopStatus() {
   return {
     windows: [...viewManagers.entries()].map(([winId, m]) => ({
       windowId: winId,
-      listen: m.listenId ? m.listenId.slice(0, 8) : null,
       views: [...m.views].map(([id, view]) => ({
         id: id.slice(0, 8),
         source: view.mvKey ?? "?",
@@ -949,9 +977,19 @@ async function setSlotsExternal(slots) {
 }
 
   app.whenReady().then(async () => {
-    // 内蔵サーバ(静的配信 + 監視 API)。Web 版 serve.mjs と同じコードを使う
+    // インストール版の初回起動: 同梱の監視リストがあれば userData へ引き継ぐ。
+    // 下の watch.load()(startServer 内の共有ロードを含む)より前に行う
+    if (app.isPackaged) {
+      try {
+        await fs.access(WATCH_FILE);
+      } catch {
+        await fs.copyFile(path.join(ROOT, "data", "watch.json"), WATCH_FILE).catch(() => { });
+      }
+    }
+    // 内蔵サーバ(静的配信 + 監視 API)。API は main 側と同じ WatchManager を使う
+    // (startServer 内で別インスタンスを作らせると API 経由の追加が監視・IPC に反映されない)
     try {
-      await startServer(APP_PORT, { status: desktopStatus, setSlots: setSlotsExternal });
+      await startServer(APP_PORT, { status: desktopStatus, setSlots: setSlotsExternal, watch });
     } catch (e) {
       const msg = `ポート ${APP_PORT} が使用中のため起動できません(Web 版サーバを起動している場合は終了してください)。`;
       console.error(msg, e?.message ?? "");
@@ -960,14 +998,6 @@ async function setSlotsExternal(slots) {
     }
 
     await watch.load();
-    // インストール版の初回起動: 同梱の監視リストがあれば userData へ引き継ぐ
-    if (app.isPackaged) {
-      try {
-        await fs.access(WATCH_FILE);
-      } catch {
-        await fs.copyFile(path.join(ROOT, "data", "watch.json"), WATCH_FILE).catch(() => { });
-      }
-    }
     // EasyList のロードは背景で行う(初回は DL に数十秒かかるため、ブロックは後から効き始める)
     loadFilters().catch(() => { });
     // 24 時間ごとにフィルタを更新

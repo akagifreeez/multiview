@@ -16,21 +16,27 @@ const MAX_RULES = 120_000;
 
 // filter → RegExp 変換(Adblock 構文のサブセット)
 function ruleToRegExp(pattern) {
-  // || = ドメインアンカー: ホスト名の途中で始まらない( . を前に要求)
+  // || = ドメインアンカー: ホスト名の途中で始まらない( . を前に要求)。
+  // 前置きはループの外で連結する(本体と一緒に文字変換すると二重エスケープで壊れる)
+  let prefix = "";
   if (pattern.startsWith("||")) {
-    pattern = "^[a-z]+://([^/?#]+\\.)?" + pattern.slice(2);
+    prefix = "^[a-z]+://([^/?#]+\\.)?";
+    pattern = pattern.slice(2);
   } else if (pattern.startsWith("|")) {
-    pattern = "^" + pattern.slice(1);
+    prefix = "^";
+    pattern = pattern.slice(1);
   }
   let re = "";
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];
     if (c === "*") re += ".*";
-    else if (c === "^") re += "[^a-z0-9.%-]";
+    // ^ は「区切り文字またはURL末尾」に一致する(Adblock 仕様。末尾を含めないと
+    // クエリ末尾で終わる URL(twitch.tv/videos/123?filter=… 等)に届かない)
+    else if (c === "^") re += "(?:[^a-z0-9.%-]|$)";
     else if (c === "|") re += "$"; // 末尾アンカー
     else re += c.replace(/[.+?${}()[\]\\]/g, "\\$&");
   }
-  return new RegExp(re, "i");
+  return new RegExp(prefix + re, "i");
 }
 
 // $options を解析。対応していない組み合わせは null(ルール採用せず)を返す
@@ -157,10 +163,11 @@ class AdblockEngine {
 
   loadFromText(text) {
     const block = [], allow = [];
-    let firstLine = true;
+    // 前回ロード分の ruleCount を引きずると再ロード(定期リフレッシュ)で
+    // 上限到達と誤判定され、8万件超のリストが3分の1に刈り込まれた。毎回0から数える
+    this.ruleCount = 0;
     for (const raw of text.split("\n")) {
-      if (firstLine) { firstLine = false; }
-      if (this.ruleCount + block.length + allow.length > MAX_RULES) break;
+      if (block.length + allow.length > MAX_RULES) break;
       const line = raw.trim();
       if (line.startsWith("! Version:")) this.listVersion = line.slice(10).trim();
       const parsed = this.parseLine(line);
@@ -219,8 +226,9 @@ class AdblockEngine {
 
   hasMatch(index, anyList, lower) {
     if (anyList.length) return true;
-    for (let i = 0; i + 4 <= lower.length; i++) {
-      if (index.has(lower.slice(i, i + 4))) return true;
+    // 鍵は 6 文字(candidates と同じ窓幅に揃える。4 文字だと絶対に一致しない)
+    for (let i = 0; i + 6 <= lower.length; i++) {
+      if (index.has(lower.slice(i, i + 6))) return true;
     }
     return false;
   }
@@ -228,12 +236,15 @@ class AdblockEngine {
   optionsMatch(opt, url, resourceType, isThird, sourceDomain) {
     if (!opt) return true;
     if (opt.types && !opt.types.includes(resourceType)) return false;
-    if (opt.thirdParty !== null && isThird !== null && opt.thirdParty !== isThird) return false;
+    // $third-party/$~third-party は参照元不明(リファレラ無し)だと検証できない。
+    // domain= と同じ方針(誤ブロックより取りこぼし)で、検証不能なら適用しない
+    if (opt.thirdParty !== null && (isThird === null || opt.thirdParty !== isThird)) return false;
     if (opt.domains || opt.domainsInverse) {
       if (!sourceDomain) return false; // 参照先が不明なら domain 条件付きは適用しない
-      const host = this.hostOf(url);
-      if (opt.domains && !opt.domains.some(d => this.isSubdomainOf(host, d))) return false;
-      if (opt.domainsInverse && opt.domainsInverse.some(d => this.isSubdomainOf(host, d))) return false;
+      // Adblock 規格の domain= は「このルールが適用されるページ(参照元)」の指定。
+      // リクエスト先ホスト(url)ではなく参照元ドメインと比較する
+      if (opt.domains && !opt.domains.some(d => this.isSubdomainOf(sourceDomain, d))) return false;
+      if (opt.domainsInverse && opt.domainsInverse.some(d => this.isSubdomainOf(sourceDomain, d))) return false;
     }
     return true;
   }

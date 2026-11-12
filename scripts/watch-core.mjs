@@ -310,10 +310,12 @@ export async function ytRecentVideos(channelId) {
     }
   } catch { /* フォールバックへ */ }
   if (!entries) {
-    entries = await fetchChannelRss(channelId).catch(() => []);
+    // 失敗(null)はキャッシュしない:失敗結果の空配列を5分保持するとアーカイブ
+    // 一覧が最長5分空表示のままになる。次の要求で再取得させる
+    entries = await fetchChannelRss(channelId).catch(() => null);
   }
-  videosTabCache.set(channelId, { at: Date.now(), entries });
-  return entries;
+  if (entries) videosTabCache.set(channelId, { at: Date.now(), entries });
+  return entries ?? [];
 }
 
 // Twitch のアーカイブ(VOD)一覧。ライブ判定と同じ Client-Id で GQL の ad-hoc クエリ
@@ -366,6 +368,25 @@ export async function ytVideoStartTs(videoId) {
   }
   if (sec !== null) startTsCache.set(videoId, sec);
   return sec;
+}
+
+// 配信ソース(スロット/ビュー)の比較キー。YouTube は動画ID、Twitch は
+// チャンネル(VOD は VOD ID)で一意化する。Electron main のビュー(mvKey)と
+// 監視対象(watch.json の item)の突き合わせに使う
+export function sourceKeyOf(item) {
+  return item.kind === "youtube" ? `y:${item.videoId}` : (item.video ? `t:${item.video}` : `t:${item.channel}`);
+}
+
+// source が managers(各窓の { views: Map<slotId, { mvKey }> })のどれかで
+// 既に開いているか。OS 通知を出すか(配信開始を窓内の表示だけで済ませるか)の判定用
+export function isSourceOpenInView(source, managers) {
+  const key = sourceKeyOf(source);
+  for (const m of managers) {
+    for (const view of m.views.values()) {
+      if (view.mvKey === key) return true;
+    }
+  }
+  return false;
 }
 
 // 監視マネージャ: リスト永続化 + 60 秒キャッシュ付きのライブチェック

@@ -6,6 +6,7 @@
   "name": "multiview",
   "type": "module",
   "scripts": {
+    "test": "node --test \"tests/*.test.cjs\" \"tests/*.test.mjs\"",
     "desktop": "electron electron/main.mjs",
     "dist": "electron-builder --win",
     "dist:portable": "electron-builder --win portable"

@@ -55,14 +55,20 @@
 
   function alreadyOpen(item) {
     const s = sourceOf(item);
-    try {
-      const slots = JSON.parse(localStorage.getItem(`multiview.${PROFILE}.slots.v2`) ?? "[]");
-      return slots.some(x =>
+    // 全プロファイルのスロット一覧を確認する。localStorage は同一オリジンの
+    // 全ウィンドウで共有されるため、自プロファイルしか見ないと他ウィンドウで
+    // 視聴中の配信が既定窓の自動オープンで二重に開いてしまう
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!/^multiview\.[\w-]+\.slots\.v2$/.test(key ?? "")) continue;
+      let arr;
+      try { arr = JSON.parse(localStorage.getItem(key) ?? "[]"); } catch { continue; }
+      if (!Array.isArray(arr)) continue;
+      if (arr.some(x =>
         (s.kind === "youtube" && x.videoId === s.videoId)
-        || (s.kind === "twitch" && x.channel === s.channel));
-    } catch {
-      return false;
+        || (s.kind === "twitch" && x.channel === s.channel))) return true;
     }
+    return false;
   }
 
   function renderList(items) {

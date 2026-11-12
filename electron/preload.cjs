@@ -1,7 +1,7 @@
 // electron/preload.cjs — renderer に multiview API を公開する(Web 版の /api/* の代替)
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webFrame } = require("electron");
 
 contextBridge.exposeInMainWorld("multiview", {
   desktop: true,
@@ -18,8 +18,6 @@ contextBridge.exposeInMainWorld("multiview", {
   raiseView: (slotId) => ipcRenderer.invoke("mv:raise-view", slotId),
   // 動画クリック等で main 側が窓を前面化したことを受ける(HTML 側の重なりも揃える)
   onViewRaised: (cb) => ipcRenderer.on("mv:view-raised", (_e, slotId) => cb(slotId)),
-  // exclusive listen(指定スロットだけ音を出す)
-  setListen: (slotId) => ipcRenderer.invoke("mv:set-listen", slotId),
   // プレイヤー内コマンド(postMessage 中継。音量など)
   playerCommand: (slotId, func, args) => ipcRenderer.invoke("mv:player-command", slotId, func, args),
   captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
@@ -32,7 +30,7 @@ contextBridge.exposeInMainWorld("multiview", {
   reloadProfile: (profile) => ipcRenderer.invoke("mv:reload-profile", profile),
   // 開いているウィンドウのプロファイル一覧(⇥移動の候補絞り込み用)
   openProfiles: () => ipcRenderer.invoke("mv:open-profiles"),
-  // コメントパネル(💬で開閉・Twitch=IRC、YouTube=live_chat ポップアップ)
+  // コメントパネル(💬で開閉。Twitch/YouTube とも本家のポップアップページをビューで読む)
   chatSubscribe: (slotId, payload) => ipcRenderer.invoke("mv:chat:subscribe", slotId, payload),
   chatUnsubscribe: (slotId) => ipcRenderer.invoke("mv:chat:unsubscribe", slotId),
   chatSetBounds: (slotId, rect) => ipcRenderer.invoke("mv:chat:set-bounds", slotId, rect),
@@ -49,7 +47,9 @@ contextBridge.exposeInMainWorld("multiview", {
   captionPrewarm: () => ipcRenderer.invoke("mv:caption:prewarm"),
   captionRepair: () => ipcRenderer.invoke("mv:caption:repair"),
   captionActive: (on) => ipcRenderer.send("mv:caption:active", on),
-  onCaptionText: (cb) => ipcRenderer.on("mv:caption:text", (_e, d) => cb(d)),
   // main からの通知メッセージ(ダウンロード進捗など)
   onToast: (cb) => ipcRenderer.on("mv:toast", (_e, message) => cb(message)),
+  // ページのズーム倍率(Ctrl+拡大/縮小)。getBoundingClientRect は CSS px、
+  // ビューの setBounds は DIP 単位のため、zoomFactor≠1 では換算に必要
+  getZoomFactor: () => webFrame.getZoomFactor(),
 });

@@ -84,8 +84,10 @@ function normalizeSlot(s) {
     syncStartTs: Number.isFinite(s.syncStartTs) ? s.syncStartTs : undefined,
     // 配信待機枠(開始時に自動再生へ切り替える)
     wait: s.wait === true ? true : undefined,
-    // 自由配置の矩形(グリッドモードでは参照しない)
-    rect: (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h))
+    // 自由配置の矩形(グリッドモードでは参照しない)。w/h は正の値のみ
+    // (手で localStorage を編ると負値が入り得るが、保存して復元すると配置が壊れる)
+    rect: (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.w) && Number.isFinite(r.h)
+      && r.w > 0 && r.h > 0)
       ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }
       : undefined,
     audio: {
@@ -110,7 +112,9 @@ function slotLabel(slot) {
 const YT_ID_RE = /^[\w-]{11}$/;
 const YT_URL_RES = [
   /youtu\.be\/([\w-]{11})/,
-  /youtube\.com\/(?:watch\?[^#]*v=|live\/|shorts\/|embed\/)([\w-]{11})/,
+  // v= は先頭パラメータか & の直後に限る(旧の [^#]*v= は nov= のような
+  // 部分的なパラメータ名を v= と誤認して後続の値を動画IDとして掴んだ)
+  /youtube\.com\/(?:watch\?(?:[^#]*&)?v=|live\/|shorts\/|embed\/)([\w-]{11})/,
 ];
 const TW_URL_RE = /twitch\.tv\/([A-Za-z0-9_]{3,25})/;
 
@@ -125,6 +129,9 @@ function parseSource(text) {
   // Twitch VOD(twitch.tv/videos/12345678)。先に channel より優先
   const vod = s.match(/twitch\.tv\/videos\/(\d{5,15})/);
   if (vod) return { kind: "twitch", video: vod[1], channel: null };
+  // /videos/<ID桁数外> は VOD 判定から落ちるため、素通しだとチャンネル名
+  // "videos" として開けてしまう。存在しない窓になるので非対応(null)で弾く
+  if (/twitch\.tv\/videos\//.test(s)) return null;
   const tw = s.match(TW_URL_RE);
   if (tw) return { kind: "twitch", channel: tw[1].toLowerCase() };
   if (YT_ID_RE.test(s)) return { kind: "youtube", videoId: s };
@@ -151,7 +158,8 @@ function playerCommand(slot, func, args) {
   if (desktop) {
     window.multiview.playerCommand(slot.id, func, args);
   } else {
-    const iframe = iframeOf(slot.id);
+    // WebContentsView 化で iframeOf() は削除されたため、スロット DOM から iframe を引く
+    const iframe = grid.querySelector(`.slot[data-id="${slot.id}"] .slot-iframe`);
     if (!iframe?.contentWindow) return;
     try {
       iframe.contentWindow.postMessage(JSON.stringify({ event: "command", func, args }), "*");
@@ -434,7 +442,9 @@ function setCaptions(on) {
 }
 captionsBtn.addEventListener("click", () => setCaptions(!captionsOn));
 
-window.multiview.onToast?.((message) => toast(message));
+// Web 版には preload(window.multiview)が無い。multiview 自体の有無を先に見ないと
+// オプショナルチェーンが効かず TypeError で初期化が止まる
+window.multiview?.onToast?.((message) => toast(message));
 
 async function ensureMeters() {
   const ids = await window.multiview.captureIds();
@@ -536,9 +546,9 @@ function renderSlot(slot) {
   const volInput = root.querySelector(".slot-vol");
   const listenBtn = root.querySelector(".slot-listen");
   const chatBtn = root.querySelector(".slot-chat");
-  // Twitch チャンネル窓のみ(YouTube=live_chat、Twitch VOD にはコメントない)
-  if (desktop && slot.kind === "twitch" && !slot.video) chatBtn.hidden = false;
-  const moveBtn = root.querySelector(".slot-move");
+  // デスクトップ版の 💬: YouTube=live_chat ポップアップ、Twitch=本家チャットを開く。
+  // Twitch VOD にはコメントが無いため対象外(main 側は両 kind の購読に対応済み)
+  if (desktop && (slot.kind === "youtube" || (slot.kind === "twitch" && !slot.video))) chatBtn.hidden = false;  const moveBtn = root.querySelector(".slot-move");
   if (desktop) moveBtn.hidden = false;
 
   // 別ウィンドウへの移動メニュー(デスクトップ版のみ)。
@@ -668,7 +678,7 @@ function renderSlot(slot) {
   });
 
   // コメントパネル: 動画の右側 30% をコメント領域として空ける。
-  // Twitch=IRC パネル、YouTube=本家 live_chat ポップアップをビューで読む。
+  // Twitch/YouTube とも本家のポップアップページをビューで読む。
   // Twitch VOD にはコメントがないため 💬 自体を出さない
   chatBtn?.addEventListener("click", async () => {
     if (!desktop || !slot.kind || (slot.kind === "twitch" && slot.video)) return;
@@ -743,6 +753,9 @@ function openArchiveSlot(source) {
   const slot = source.kind === "twitch"
     ? { id: crypto.randomUUID(), kind: "twitch", video: source.videoId, audio: { volume: 100, listen: false } }
     : { id: crypto.randomUUID(), kind: "youtube", videoId: source.videoId, audio: { volume: 100, listen: false } };
+  // addSlot/open-live と同じく自由配置では矩形を確保する(無いとドラッグが
+  // slot.rect(undefined) への代入で TypeError になり動かせない)
+  ensureFreeRect(slot);
   slots.push(slot);
   saveSlots();
   grid.append(renderSlot(slot));
@@ -945,12 +958,19 @@ function initSyncPanel() {
       const offset = target - s.syncStartTs;
       // 実時刻がまだ目標に届いていない場合は目標時刻まで待ってから開始
       const untilTarget = Math.max(0, target - now);
+      // setTimeout の待機は 2^31-1 ミリ秒(約24.8日)が上限。超える指定は
+      // オーバーフローで即時発火するため、上限に切り詰めて残りを再待機する
       const schedule = (delaySec, fn) => {
-        syncTimers.push(setTimeout(() => {
-          // 待機中に窓が閉じられていたら無視
-          if (!slots.includes(s)) return;
-          fn();
-        }, delaySec * 1000));
+        const fire = (remainMs) => {
+          const delay = Math.min(remainMs, 2_147_483_647);
+          syncTimers.push(setTimeout(() => {
+            if (remainMs - delay > 0) return fire(remainMs - delay);
+            // 待機中に窓が閉じられていたら無視
+            if (!slots.includes(s)) return;
+            fn();
+          }, delay));
+        };
+        fire(delaySec * 1000);
       };
       if (offset < 0) {
         // 指定時刻がこの配信の開始より前: 配信開始時刻が来たら第1秒から再生
@@ -1020,6 +1040,11 @@ function initSyncPanel() {
 function pushLayoutData() {
   // ドラッグ中は掴んだ窓(_arranging)だけビューを生かし、他は一時非表示にする
   const arranging = desktop && slots.some(s => s._arranging);
+  // Ctrl+ズーム(zoomFactor≠1)では getBoundingClientRect(CSS px)とビューの
+  // setBounds(DIP)が倍率ぶんずれる。測定値を CSS px のまま計算し、main へ送る
+  // 矩形は最後に DIP へ換算する(ズームで innerWidth が変わるため resize イベントの
+  // pushLayout 再送で追従する。Web 版は preload が無いので常に 1)
+  const zf = (desktop && window.multiview.getZoomFactor) ? window.multiview.getZoomFactor() : 1;
   return slots
     .filter(s => s.kind && !s._edit)
     .map(s => {
@@ -1035,14 +1060,23 @@ function pushLayoutData() {
         rect.height = Math.max(60, rect.height - FREE_GUT);
       }
       // コメントパネル(動画の右 30%)。開いている窓は動画幅を狭め、パネルを右に置く
+      let chatRect = null;
       if (s.chatOpen && desktop) {
         const chatW = Math.min(280, Math.round(rect.width * 0.3));
         rect.width -= chatW;
+        chatRect = { x: rect.x + rect.width, y: rect.y, width: chatW, height: rect.height };
+      }
+      const dip = (v) => Math.round(v * zf);
+      if (chatRect) {
         window.multiview.chatSetBounds(s.id, {
-          x: rect.x + rect.width, y: rect.y, width: chatW, height: rect.height,
+          x: dip(chatRect.x), y: dip(chatRect.y), width: dip(chatRect.width), height: dip(chatRect.height),
         });
       }
-      return { id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video, hide: arranging && !s._arranging, wait: !!s.wait, rect };
+      return {
+        id: s.id, kind: s.kind, videoId: s.videoId, channel: s.channel, video: s.video,
+        hide: arranging && !s._arranging, wait: !!s.wait,
+        rect: { x: dip(rect.x), y: dip(rect.y), width: dip(rect.width), height: dip(rect.height) },
+      };
     })
     .filter(Boolean);
 }
@@ -1128,15 +1162,18 @@ function applyFreeRect(root, slot) {
   root.style.height = `${slot.rect.h}px`;
 }
 
-// 新規スロットの初期矩形。置き済みの数から 3 列タイルでカスケード配置する
+// 新規スロットの初期矩形。置き済みの数からカスケード配置する。
+// 列数は「幅 w の窓が並び切る数」に制限する。固定3列だと既定幅(約1200px)で
+// 2列目が右端クランプを受け、1つ目(x=16..)と約60-110px 重なってしまう
 function ensureFreeRect(slot) {
   if (!freeMode || slot.rect) return;
   const cw = grid.clientWidth || 1200;
   const w = Math.min(640, Math.max(320, cw - 32));
   const h = Math.round(w * 9 / 16) + 34; // 16:9 + 操作バー
+  const cols = Math.max(1, Math.floor((cw - 32 + 12) / (w + 12)));
   const placed = slots.filter(s => s.rect).length;
-  const col = placed % 3;
-  const row = Math.floor(placed / 3);
+  const col = placed % cols;
+  const row = Math.floor(placed / cols);
   slot.rect = {
     x: Math.max(16, Math.min(16 + col * (w + 12), cw - w - 16)),
     y: 16 + row * (h + 12),

@@ -136,6 +136,36 @@ function slotCard(s) {
   return card;
 }
 
+/* ── 字幕 ───────────────────────────────── */
+
+let captionsAutoStarted = false;
+
+async function toggleCaptions(on, opts = {}) {
+  const cur = state.data?.prefs?.captions === true;
+  if (on && cur && window.captionBus.active) return;
+  await window.mv.setPref("captions", on);
+  if (!on) {
+    window.captionBus.setActive(false);
+    if (!opts.silent) toast("字幕を停止しました");
+    render();
+    return;
+  }
+  if (!opts.silent) toast("字幕サーバーを準備しています…");
+  // 重い初期化(モデルロード)を再生中の窓へ掛けないため、準備が整ってから
+  // タップを繋ぐ(v1 の prewarm 教訓)
+  const r = await window.mv.captionPrewarm();
+  if (!r?.ok) {
+    await window.mv.setPref("captions", false);
+    captionsAutoStarted = false;
+    toast("字幕サーバーの準備に失敗しました: " + (r?.error ?? "?"));
+    render();
+    return;
+  }
+  window.captionBus.setActive(true);
+  if (!opts.silent) toast("字幕を開始しました(開いている全ての窓を文字起こしします)");
+  render();
+}
+
 /* ── 設定 ───────────────────────────────── */
 
 function renderSettings(root) {
@@ -143,7 +173,7 @@ function renderSettings(root) {
   const rows = [
     { title: "配信開始時に自動で開く", desc: "監視中チャンネルの配信開始を窓として自動で開きます(Phase 4 で有効化)", key: "autoOpen", disabled: true },
     { title: "声強調", desc: "聞いている窓の声の帯域を強調します(200Hz以下カット/2.5kHz強調/8kHz以上カット)", key: "voiceBoost", disabled: false },
-    { title: "字幕", desc: "ローカル whisper で文字起こしします(Phase 3 で有効化)", key: "captions", disabled: true },
+    { title: "字幕", desc: "ローカル whisper で開いている全窓を文字起こしします(推論は直列で遅延を 1 チャンク以下に保つ)", key: "captions", disabled: false },
   ];
   for (const r of rows) {
     const row = document.createElement("div");
@@ -156,12 +186,21 @@ function renderSettings(root) {
     toggle.disabled = r.disabled;
     toggle.addEventListener("change", () => {
       if (r.disabled) return;
-      window.mv.setPref(r.key, toggle.checked);
-      if (r.key === "voiceBoost") window.audioBus.setVoiceBoost(toggle.checked);
+      if (r.key === "captions") toggleCaptions(toggle.checked);
+      else {
+        window.mv.setPref(r.key, toggle.checked);
+        if (r.key === "voiceBoost") window.audioBus.setVoiceBoost(toggle.checked);
+      }
     });
     row.append(left, toggle);
     root.append(row);
   }
+
+  // 字幕サーバーの状態(2秒ごとに更新)
+  const capRow = document.createElement("div");
+  capRow.className = "setting-row";
+  capRow.innerHTML = `<div><div>字幕サーバーの状態</div><div class="desc" id="caption-status">…</div></div>`;
+  root.append(capRow);
 
   // ログイン(年齢制限・メンバー限定などの解除に使う。Cookie は embed と共有される)
   const loginRow = document.createElement("div");
@@ -229,21 +268,43 @@ function init() {
   const audioSync = () => {
     const slots = state.data?.slots ?? [];
     window.audioBus
-      .ensureMeters(slots)
-      .then(() => window.audioBus.syncOutputs(slots, state.data?.prefs?.voiceBoost === true))
+      .ensureMeters()
+      .then(() => {
+        window.audioBus.syncOutputs(slots, state.data?.prefs?.voiceBoost === true);
+        window.captionBus?.sync();
+      })
       .catch(() => {});
   };
   window.mv.onChanged((data) => {
     state.data = data;
     render();
     audioSync();
+    if (state.data?.prefs?.captions) autoStartCaptions();
   });
   setInterval(audioSync, 5000);
+  // 字幕サーバー状態の表示(設定画面を開いているときだけ更新が見える)
+  setInterval(async () => {
+    const el = document.getElementById("caption-status");
+    if (!el || state.view !== "settings") return;
+    try {
+      const st = await window.mv.captionStatus();
+      el.textContent = `サーバー: ${st.phase}${st.error ? `(${st.error})` : ""} / 待ち: ${st.queue} / 最終推論: ${st.lastLatencyMs ?? "-"}ms / 処理: ${st.transcribed} 捨て: ${st.dropped}`;
+    } catch { }
+  }, 2000);
+  window.mv.onToast?.((message) => toast(message));
   window.mv.getState().then((data) => {
     state.data = data;
     render();
     audioSync();
+    if (state.data?.prefs?.captions) autoStartCaptions();
   });
+}
+
+// prefs.captions が true の状態で起動したら通常経路で字幕を立てる(E2E/再起動共通)
+async function autoStartCaptions() {
+  if (captionsAutoStarted) return;
+  captionsAutoStarted = true;
+  await toggleCaptions(true, { silent: true });
 }
 
 init();

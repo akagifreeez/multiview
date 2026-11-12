@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- 字幕 E2E 用の発話ページ。SAPI で作った日本語 wav をループ再生し、
+     届いた字幕(playerBridge.onCaption)をオーバーレイ表示する。
+     player.html と同じ preload(player-preload.cjs)で読まれる前提。 -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>speech test</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #111; }
+      body {
+        font-family: system-ui;
+        color: #eee;
+        display: grid;
+        place-items: center;
+      }
+      /* player.html と同じ字幕オーバーレイ */
+      .mv-caption {
+        position: fixed;
+        left: 50%;
+        bottom: 12px;
+        transform: translateX(-50%);
+        max-width: 88%;
+        padding: 6px 12px;
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.62);
+        color: #fff;
+        font-size: 16px;
+        line-height: 1.5;
+        pointer-events: none;
+        white-space: pre-wrap;
+      }
+      .mv-caption[hidden] { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="info">speech test (muted window)</div>
+    <div class="mv-caption" hidden></div>
+    <script>
+      "use strict";
+      window.playerBridge?.onCaption?.((text) => {
+        const el = document.querySelector(".mv-caption");
+        el.textContent = text || "";
+        el.hidden = !text;
+      });
+      const audio = new Audio("/test-assets/speech.wav");
+      audio.loop = true;
+      audio.play().catch(() => { });
+    </script>
+  </body>
+</html>

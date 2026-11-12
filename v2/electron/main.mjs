@@ -2,13 +2,17 @@
 // 状態の単一の真実は Store(userData/state.json)。renderer は localStorage を持たない。
 import { app, BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
+import os from "node:os";
 import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { startServer } from "../server.mjs";
 import { Store, normalizeSlot } from "./store.mjs";
 import { createWindowsManager } from "./windows.mjs";
 import { registerAudioIpc } from "./audio.mjs";
+import { setupCaptions } from "./captions.mjs";
 import { createTray } from "./tray.mjs";
 import { parseSource } from "../shared/parse-source.mjs";
+import { decimateToMono, toInt16Pcm, parseWav } from "../shared/captions-pcm.mjs";
 
 const APP_PORT = Number(process.env.MULTIVIEW_PORT) || 8813;
 // テスト用ポートでは userData を隔離する(本体のキャッシュ/状態を奪い合わない)
@@ -23,6 +27,7 @@ const log = (...a) => {
 let controlWin = null;
 let store = null;
 let wm = null;
+let caps = null;
 let quitting = false;
 
 // ログイン窓(embed と defaultSession を共有するのでログインCookieが引き継がれる)
@@ -226,6 +231,120 @@ function setupShotAll() {
   }, 12000);
 }
 
+// SAPI(既定の日本語音声)で検証用 wav を作る
+function sapiSpeech(text, wavPath) {
+  return new Promise((resolve, reject) => {
+    const p = spawn("powershell", ["-NoProfile", "-Command",
+      `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('${wavPath.replace(/\\/g, "\\\\")}'); $s.Speak('${text}'); $s.Dispose()`], {
+      windowsHide: true,
+    });
+    p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error("SAPI exit " + code))));
+    p.on("error", reject);
+  });
+}
+
+// --caption-selftest — 字幕パイプライン(main側)の自動検証。
+// SAPI の日本語音声を wav に作り、renderer を経由せず直接チャンクとして投入し、
+// 文字起こし結果が戻るかを確認する
+function setupCaptionSelftest() {
+  if (!process.argv.includes("--caption-selftest")) return;
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        const r = await caps.prewarm();
+        if (!r.ok) throw new Error("prewarm failed: " + r.error);
+        const wavPath = path.join(os.tmpdir(), "mv2-selftest.wav");
+        await sapiSpeech("字幕のテストです。ローカルのウィスパーで文字起こしをしています。", wavPath);
+        const parsed = parseWav(await fs.readFile(wavPath));
+        const mono = [];
+        for (let i = 0; i < parsed.samples.length; i += parsed.channels) {
+          let v = 0;
+          for (let c = 0; c < parsed.channels; c++) v += parsed.samples[i + c] / 32768;
+          mono.push(v / parsed.channels);
+        }
+        const dec = decimateToMono(mono, mono, parsed.sampleRate);
+        caps.enqueueChunk("selftest", toInt16Pcm(dec).buffer);
+        const t0 = Date.now();
+        const poll = setInterval(() => {
+          const st = caps.status();
+          if (st.lastText && st.lastText.trim()) {
+            console.log("CAPTION_SELFTEST_TEXT " + st.lastText);
+            console.log("CAPTION_SELFTEST_PASS");
+            clearInterval(poll);
+            app.exit(0);
+          } else if (Date.now() - t0 > 30000) {
+            console.error("CAPTION_SELFTEST_FAIL (timeout) status=" + JSON.stringify(st));
+            clearInterval(poll);
+            app.exit(1);
+          }
+        }, 1000);
+      })
+      .catch((e) => {
+        console.error("caption selftest failed:", e?.message ?? e);
+        app.exit(1);
+      }), 1500);
+}
+
+// --caption-e2e — 字幕フルチェーンの自動検証
+// (renderer タップ→直列キュー→whisper→playerBridge 表示)。
+// SAPI wav をループ再生する検証窓を capture 対象に加え、prefs.captions を ON に
+// してコントロール窓の通常起動経路で字幕を開始させ、検証窓のオーバーレイに
+// 文字が乗るまで待つ
+function setupCaptionE2E() {
+  if (!process.argv.includes("--caption-e2e")) return;
+  setTimeout(() =>
+    Promise.resolve()
+      .then(async () => {
+        const v2root = path.dirname(import.meta.dirname);
+        await fs.mkdir(path.join(v2root, "test-assets"), { recursive: true });
+        const wavPath = path.join(os.tmpdir(), "mv2-selftest.wav");
+        await sapiSpeech("字幕のテストです。ローカルのウィスパーで文字起こしをしています。", wavPath);
+        await fs.copyFile(wavPath, path.join(v2root, "test-assets", "speech.wav"));
+        // コントロール窓の通常起動経路(autoStartCaptions)で字幕が立つ
+        await store.mutate((d) => { d.prefs.captions = true; });
+        const probe = wm.registerProbe("caption-probe", new BrowserWindow({
+          width: 640,
+          height: 400,
+          x: 60,
+          y: 640,
+          show: true,
+          title: "caption-probe",
+          autoHideMenuBar: true,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            preload: path.join(import.meta.dirname, "player-preload.cjs"),
+            backgroundThrottling: false,
+          },
+        }));
+        probe.loadURL(`http://127.0.0.1:${APP_PORT}/player/test-speech.html`);
+        const t0 = Date.now();
+        const poll = setInterval(() =>
+          Promise.resolve()
+            .then(async () => {
+              const text = await probe.webContents.executeJavaScript(
+                `(document.querySelector(".mv-caption")?.textContent ?? "")`
+              );
+              if (text && text.trim()) {
+                console.log("CAPTION_E2E_TEXT " + text);
+                console.log("CAPTION_E2E_PASS");
+                clearInterval(poll);
+                app.exit(0);
+              } else if (Date.now() - t0 > 90000) {
+                console.error("CAPTION_E2E_FAIL (timeout) captionStatus=" + JSON.stringify(caps.status()));
+                clearInterval(poll);
+                app.exit(1);
+              }
+            })
+            .catch(() => { /* probe busy のときは次の poll で */ }), 2000);
+      })
+      .catch((e) => {
+        console.error("caption e2e failed:", e?.message ?? e);
+        app.exit(1);
+      }), 1500);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 
 // 常駐視聴アプリのため、ハンドラ内の例外で主プロセスごと落ちない安全網を張る。
@@ -278,6 +397,20 @@ if (!gotLock) {
     wm.reconcile(); // 永続済みスロットを窓として復元
     setupShotAll();
     setupAudioCheck();
+
+    // 字幕(ローカル whisper)。サーバ管理・直列キュー・Twitch 自動再開は丸ごと委譲
+    caps = setupCaptions({
+      ipcMain,
+      appPort: APP_PORT,
+      userData: app.getPath("userData"),
+      root: path.dirname(import.meta.dirname),
+      getWm: () => wm,
+      sendToast: (m) => {
+        if (controlWin && !controlWin.isDestroyed()) controlWin.webContents.send("mv:toast", m);
+      },
+      log,
+    });
+
     createTray({
       showControl: () => showControl(),
       quit: () => {
@@ -286,9 +419,13 @@ if (!gotLock) {
       },
     });
 
+    setupCaptionSelftest();
+    setupCaptionE2E();
+
     app.on("before-quit", () => {
       quitting = true;
       wm.flushRects().catch(() => {});
+      caps?.kill();
     });
   });
 

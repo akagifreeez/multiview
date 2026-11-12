@@ -16,13 +16,13 @@ async function captureIds() {
   return window.mv.captureIds();
 }
 
-async function ensureMeters(slots) {
+async function ensureMeters() {
+  // captureIds の返す対象(実スロット+検証用プローブ)をすべて capture する。
+  // スロットでないIDも字幕タップの対象になるため、slots 引数は不要
   const ids = await captureIds();
   const idSet = new Set(ids.map((i) => i.id));
   for (const { id, sourceId } of ids) {
     if (bus.meters.has(id)) continue;
-    const openSlot = slots.find((s) => s.id === id);
-    if (!openSlot) continue;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: sourceId } },

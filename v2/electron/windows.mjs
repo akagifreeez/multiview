@@ -9,6 +9,7 @@ import { clampRect } from "./store.mjs";
 export function createWindowsManager({ appPort, root, store, log }) {
   const open = new Map(); // slotId → BrowserWindow
   const chatViews = new Map(); // slotId → WebContentsView(チャット)
+  const probes = new Map(); // probeId → BrowserWindow(字幕E2Eなど検証用の疑似窓)
   const saveTimers = new Map();
   let seq = 0; // カスケード配置用
 
@@ -222,10 +223,25 @@ export function createWindowsManager({ appPort, root, store, log }) {
   }
 
   // コントロール窓 renderer からの capture 要求に player 窓の ID を貸す
+  // (検証用プローブ窓があればそれも対象にする)
   function captureIds(requestWebContents) {
-    return [...open.entries()]
+    const sources = [...open.entries(), ...probes.entries()];
+    return sources
       .filter(([, win]) => !win.isDestroyed())
       .map(([id, win]) => ({ id, sourceId: win.webContents.getMediaSourceId(requestWebContents) }));
+  }
+
+  // 字幕の配信先など、slotId/probeId を window(webContents)へ解決する
+  function webContentsFor(id) {
+    const win = open.get(id) ?? probes.get(id);
+    if (!win || win.isDestroyed()) return null;
+    return win.webContents;
+  }
+
+  function registerProbe(id, win) {
+    probes.set(id, win);
+    win.on("closed", () => probes.delete(id));
+    return win;
   }
 
   function setVolume(id, volume) {
@@ -322,6 +338,8 @@ export function createWindowsManager({ appPort, root, store, log }) {
     status,
     listWindows,
     listChats,
+    registerProbe,
+    webContentsFor,
     captureIds,
     setVolume,
     setListen,

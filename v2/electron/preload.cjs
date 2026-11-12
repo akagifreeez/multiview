@@ -19,5 +19,12 @@ contextBridge.exposeInMainWorld("mv", {
   openLogin: (site) => ipcRenderer.invoke("mv:open-login", site),
   playerCommand: (id, func, args) => ipcRenderer.invoke("mv:player-command", id, func, args),
   captureIds: () => ipcRenderer.invoke("mv:capture-ids"),
+  // 字幕(ローカル whisper)
+  captionChunk: (slotId, pcmBuffer) => ipcRenderer.invoke("mv:caption:chunk", slotId, pcmBuffer),
+  captionPrewarm: () => ipcRenderer.invoke("mv:caption:prewarm"),
+  captionStatus: () => ipcRenderer.invoke("mv:caption:status"),
+  captionActive: (on) => ipcRenderer.send("mv:caption:active", on),
+  // main からの通知メッセージ(ダウンロード進捗など)
+  onToast: (cb) => ipcRenderer.on("mv:toast", (_e, message) => cb(message)),
   onChanged: (cb) => ipcRenderer.on("mv:store-changed", (_e, data) => cb(data)),
 });
